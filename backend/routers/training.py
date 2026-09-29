@@ -5,6 +5,7 @@ from backend import auth
 from backend import database as db
 from backend.repositories import training_records as training_repo
 from backend.roles import TEACHER_ROLES
+from backend.schemas.training import TrainingRecordCreate
 from .auth_router import current_user
 
 router = APIRouter(prefix="/api/training", tags=["training"])
@@ -21,14 +22,14 @@ def list_records(user=Depends(current_user)):
 
 
 @router.post("/records")
-def create_record(payload: dict, user=Depends(current_user)):
+def create_record(payload: TrainingRecordCreate, user=Depends(current_user)):
     rid = training_repo.create(
         db.gen_id("train"), user_id=user["id"],
-        process_id=payload.get("process_id") or "",
-        score=float(payload.get("score") or 0),
-        completed_steps=payload.get("completed_steps") or [],
-        missed_steps=payload.get("missed_steps") or [],
-        duration=int(payload.get("duration") or 0), created_at=db.now(),
+        process_id=payload.process_id,
+        score=payload.score_on_hundred,
+        completed_steps=payload.completed_steps,
+        missed_steps=payload.missed_steps,
+        duration=payload.duration, created_at=db.now(),
     )
-    auth.audit(user, "training_done", f"完成一次培训，得分 {payload.get('score')}")
+    auth.audit(user, "training_done", f"完成一次培训，得分 {payload.score}")
     return {"id": rid}

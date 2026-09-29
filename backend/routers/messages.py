@@ -5,6 +5,7 @@ from backend import auth
 from backend import database as db
 from backend.repositories import messages as messages_repo
 from backend.repositories import users as users_repo
+from backend.schemas.messages import MessageSend
 from .auth_router import current_user
 from .tasks import TEACHER_ROLES, STUDENT_ROLES
 
@@ -72,14 +73,10 @@ def thread(uid: str, user=Depends(current_user)):
 
 
 @router.post("")
-def send(payload: dict, user=Depends(current_user)):
-    to_user_id = payload.get("to_user_id") or ""
-    body = (payload.get("body") or "").strip()
-    kind = payload.get("kind") or "message"
-    if not to_user_id or not body:
-        raise HTTPException(status_code=400, detail="请填写接收人与消息内容")
-    if len(body) > 1000:
-        raise HTTPException(status_code=400, detail="消息内容过长（上限 1000 字）")
+def send(payload: MessageSend, user=Depends(current_user)):
+    to_user_id = payload.to_user_id
+    body = payload.body
+    kind = payload.kind
     target = _user_brief(to_user_id)
     if not target:
         raise HTTPException(status_code=404, detail="接收人不存在")
@@ -99,7 +96,7 @@ def send(payload: dict, user=Depends(current_user)):
     mid = messages_repo.create(
         db.gen_id("msg"), from_user_id=user["id"], to_user_id=to_user_id,
         body=body, kind=kind, created_at=db.now(),
-        related_record_id=payload.get("related_record_id") or "",
+        related_record_id=payload.related_record_id,
     )
     if kind == "message":
         auth.audit(user, "send_message", f"发送消息给 {target['username']}")

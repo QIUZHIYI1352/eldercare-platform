@@ -10,6 +10,7 @@ from backend.repositories import motion_capture_records as records_repo
 from backend.repositories import processes as processes_repo
 from backend.repositories import tasks as tasks_repo
 from backend.roles import TEACHER_ROLES
+from backend.schemas.assessment import AssessmentSessionStart, SegmentsUpdate
 from backend.vision.assessment import build_assessment
 from backend.vision.monitor_session import manager
 from .auth_router import current_user
@@ -28,10 +29,10 @@ def _actions_map_for(actions):
 
 
 @router.post("/sessions")
-def start_session(payload: dict, user=Depends(current_user)):
-    source = (payload.get("source") or "0").strip()
-    process_id = payload.get("process_id") or ""
-    task_id = payload.get("task_id") or ""
+def start_session(payload: AssessmentSessionStart, user=Depends(current_user)):
+    source = payload.source
+    process_id = payload.process_id
+    task_id = payload.task_id
     if task_id:
         # 任务模式：服务端校验归属并解析流程，忽略客户端 process_id
         if not tasks_repo.is_available(task_id):
@@ -105,7 +106,7 @@ def _nearest_index(ts_list, target):
 
 
 @router.put("/records/{rid}/segments")
-def update_segments(rid: str, payload: dict, user=Depends(current_user)):
+def update_segments(rid: str, payload: SegmentsUpdate, user=Depends(current_user)):
     row = records_repo.get(rid)
     if not row:
         raise HTTPException(status_code=404, detail="记录不存在")
@@ -117,7 +118,7 @@ def update_segments(rid: str, payload: dict, user=Depends(current_user)):
     steps = row["steps"]
     segments = row["segments"]
     by_order = {s["order"]: s for s in segments}
-    changes = {int(c["order"]): c for c in payload.get("segments") or []}
+    changes = payload.changes
     if not ts:
         raise HTTPException(status_code=400, detail="该记录无帧数据，无法调整边界")
 
@@ -125,8 +126,8 @@ def update_segments(rid: str, payload: dict, user=Depends(current_user)):
         seg = by_order.get(order)
         if not seg or seg["result"] != "matched":
             continue
-        start = _nearest_index(ts, float(ch["start_ts"]))
-        end = _nearest_index(ts, float(ch["end_ts"]))
+        start = _nearest_index(ts, ch.start_ts)
+        end = _nearest_index(ts, ch.end_ts)
         start, end = min(start, end), max(start, end)
         end = min(end, len(ts) - 1)
         seg["start_idx"], seg["end_idx"] = start, end

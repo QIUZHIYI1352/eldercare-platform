@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from backend import auth
 from backend import database as db
 from backend.repositories import processes as processes_repo
+from backend.schemas.processes import ProcessCreate, ProcessUpdate
 from .auth_router import current_user
 from .tasks import TEACHER_ROLES
 
@@ -30,36 +31,34 @@ def get_process(pid: str, user=Depends(current_user)):
 
 
 @router.post("")
-def create_process(payload: dict, user=Depends(current_user)):
+def create_process(payload: ProcessCreate, user=Depends(current_user)):
     _require_manager(user)
-    name = (payload.get("name") or "").strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="流程名称必填")
     pid = processes_repo.create(
-        db.gen_id("proc"), name=name,
-        category=payload.get("category") or "基础护理",
-        description=payload.get("description") or "",
-        steps=payload.get("steps") or [],
+        db.gen_id("proc"), name=payload.name,
+        category=payload.category or "基础护理",
+        description=payload.description,
+        steps=payload.steps,
         created_by=user["id"], created_at=db.now(),
     )
-    auth.audit(user, "create_process", f"创建护理流程 {name}")
+    auth.audit(user, "create_process", f"创建护理流程 {payload.name}")
     return {"id": pid}
 
 
 @router.put("/{pid}")
-def update_process(pid: str, payload: dict, user=Depends(current_user)):
+def update_process(pid: str, payload: ProcessUpdate, user=Depends(current_user)):
     _require_manager(user)
     row = processes_repo.get(pid)
     if not row:
         raise HTTPException(status_code=404, detail="流程不存在")
     processes_repo.update(
         pid,
-        name=payload.get("name") or row["name"],
-        category=payload.get("category") or row["category"],
-        description=payload.get("description") or row["description"],
-        # 回填用的是**已解码**的 row["steps"]（仓储层保证），
-        # 不是原始 JSON 字符串——否则「不传 steps 时」会把字符串再 dump 一遍。
-        steps=payload.get("steps", row["steps"]),
+        name=payload.name or row["name"],
+        category=payload.category or row["category"],
+        description=(payload.description if payload.description is not None
+                     else row["description"]),
+        # steps 为 None 表示「不传」→ 回填**已解码**的 row["steps"]（仓储层保证），
+        # 不是原始 JSON 字符串——否则会把字符串再 dump 一遍。
+        steps=(payload.steps if payload.steps is not None else row["steps"]),
     )
     auth.audit(user, "update_process", f"更新护理流程 {row['name']}")
     return {"ok": True}

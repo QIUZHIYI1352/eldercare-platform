@@ -5,7 +5,7 @@ from backend import auth
 from backend import ratelimit
 from backend import database as db
 from backend.repositories import users as users_repo
-from backend.roles import ELDERLY_CAREGIVER
+from backend.schemas.auth import LoginRequest, RegisterRequest
 from config import ROLES
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -32,9 +32,9 @@ def current_user(authorization: str = Header(default="")):
 
 
 @router.post("/login")
-def login(payload: dict, request: Request):
-    username = (payload.get("username") or "").strip()
-    password = payload.get("password") or ""
+def login(payload: LoginRequest, request: Request):
+    username = payload.username
+    password = payload.password
     ip = _client_ip(request)
 
     key = f"login:{ip}:{username}"
@@ -62,38 +62,27 @@ def login(payload: dict, request: Request):
 
 
 @router.post("/register")
-def register(payload: dict, request: Request):
-    """开放注册：面向护理大学生/长期护理员/养老护理员/养老服务师自助开户。"""
+def register(payload: RegisterRequest, request: Request):
+    """开放注册：面向护理大学生/长期护理员/养老护理员/养老服务师自助开户。
+
+    用户名长度/空格/角色白名单等校验已迁到 backend.schemas.auth.RegisterRequest
+    （失败统一 400 + 中文 detail，见 backend/validation.py）。
+    """
     ip = _client_ip(request)
     if not ratelimit.allow(f"register:{ip}", REGISTER_LIMIT, REGISTER_WINDOW):
         raise HTTPException(status_code=429, detail="注册过于频繁，请稍后再试")
 
-    username = (payload.get("username") or "").strip()
-    password = payload.get("password") or ""
-    name = (payload.get("name") or "").strip() or username
-    role = payload.get("role") or ELDERLY_CAREGIVER
-    # 字段长度限制：users.username 为 VARCHAR(64)，超长会触发数据库异常
-    if not username or len(username) < 3:
-        raise HTTPException(status_code=400, detail="用户名至少 3 位")
-    if len(username) > 64:
-        raise HTTPException(status_code=400, detail="用户名最长 64 位")
-    if any(ch.isspace() for ch in username):
-        raise HTTPException(status_code=400, detail="用户名不能包含空格")
-    if len(password) < 6:
-        raise HTTPException(status_code=400, detail="密码至少 6 位")
-    if len(payload.get("phone") or "") > 32:
-        raise HTTPException(status_code=400, detail="手机号过长")
-    # 仅允许注册业务角色，禁止自助注册管理员
-    allowed = [r for r in ROLES if r != "admin"]
-    if role not in allowed:
-        raise HTTPException(status_code=400, detail="非法角色")
+    username = payload.username
+    password = payload.password
+    name = payload.name or username
+    role = payload.role
     if users_repo.exists_username(username):
         raise HTTPException(status_code=409, detail="用户名已存在")
     uid = users_repo.create(
         db.gen_id("user"), username=username,
         password_hash=auth.hash_password(password), name=name[:64], role=role,
-        organization=(payload.get("organization") or "")[:128],
-        phone=(payload.get("phone") or "")[:32], created_at=db.now(),
+        organization=payload.organization[:128],
+        phone=payload.phone[:32], created_at=db.now(),
     )
     user = users_repo.get(uid)
     token = auth.create_session(uid)

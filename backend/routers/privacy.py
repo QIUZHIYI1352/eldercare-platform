@@ -5,6 +5,7 @@ from backend import auth
 import config
 from backend import database as db
 from backend.repositories import settings as settings_repo
+from backend.schemas.privacy import PrivacySettingsUpdate
 from .auth_router import current_user
 
 router = APIRouter(prefix="/api/privacy", tags=["privacy"])
@@ -31,11 +32,10 @@ def get_settings(user=Depends(current_user)):
 
 
 @router.put("/settings")
-def update_settings(payload: dict, user=Depends(current_user)):
+def update_settings(payload: PrivacySettingsUpdate, user=Depends(current_user)):
     auth.require_role(user, ["admin"])
-    settings = payload.get("settings") or {}
     now = db.now()
-    for k, v in settings.items():
+    for k, v in payload.settings.items():
         if k in config.PRIVACY_DEFAULTS:
             settings_repo.upsert_setting(k, "true" if v else "false", now)
     auth.audit(user, "update_privacy", "更新隐私安全设置")

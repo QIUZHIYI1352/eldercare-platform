@@ -39,6 +39,7 @@
 import ast
 import os
 import re
+import textwrap
 
 import pytest
 
@@ -311,13 +312,14 @@ def _dict_annotated_params(tree):
     return out
 
 
-@pytest.mark.xfail(reason="技术债：写接口仍是 payload: dict，S8 引入 Pydantic 模型后摘掉",
-                   strict=False)
 def test_write_endpoints_declare_a_schema():
     """写接口必须用请求模型，而不是裸 dict。
 
     裸 dict 的代价：没有类型校验、没有 OpenAPI 契约、校验靠手写且各处宽严不一
     （`register` 校验了长度与角色白名单，`create_action` 连 duration 都没校验）。
+
+    S8 已还清：13 个路由文件、23 处 payload: dict 全部换成 backend.schemas 里的
+    模型，故本判据不再 xfail。
     """
     bad = {}
     for rel in _ROUTERS:
@@ -328,6 +330,58 @@ def test_write_endpoints_declare_a_schema():
     assert not bad, (
         "以下写接口仍使用裸 dict 作为请求体，应改为 Pydantic 模型："
         + "；".join(f"{k} → {len(v)} 处" for k, v in bad.items()))
+
+
+# A5 的扫描覆盖面：判据只看「注解是 ast.Name 且 id == 'dict'」。
+# 如果哪天有人把请求体写成 `payload: Dict[str, Any]`（typing.Dict）或
+# `payload: dict | None`（BinOp），上面那条判据**看不见**——这是范围失效。
+# 这条元测试把这两种形态也纳入，防止判据被绕过。
+def _loose_request_body_params(tree):
+    """比 _dict_annotated_params 更宽的识别：dict / Dict[...] / dict|None。"""
+    out = []
+    for n in ast.walk(tree):
+        if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for a in (*n.args.posonlyargs, *n.args.args, *n.args.kwonlyargs):
+            ann = a.annotation
+            if ann is None:
+                continue
+            if isinstance(ann, ast.Name) and ann.id in ("dict", "Dict"):
+                out.append((n.name, a.arg, n.lineno))
+            elif isinstance(ann, ast.Subscript) and isinstance(ann.value, ast.Name) \
+                    and ann.value.id in ("dict", "Dict"):
+                out.append((n.name, a.arg, n.lineno))
+            elif isinstance(ann, ast.BinOp):
+                flat = [x for x in ast.walk(ann) if isinstance(x, ast.Name)]
+                if any(x.id in ("dict", "Dict") for x in flat):
+                    out.append((n.name, a.arg, n.lineno))
+    return out
+
+
+def test_a5_scans_loose_dict_annotations():
+    """元测试：判据能认出 Dict[str, Any] / dict|None 这类等价写法。"""
+    src = textwrap.dedent('''
+        def a(payload: dict): pass
+        def b(payload: Dict[str, Any]): pass
+        def c(payload: dict | None): pass
+        def d(payload: ActionPayload): pass
+    ''')
+    tree = ast.parse(src)
+    names = {fn for fn, _arg, _ln in _loose_request_body_params(tree)}
+    assert names == {"a", "b", "c"}, f"漏识别了 {({'a','b','c'} - names)}"
+
+
+def test_no_router_uses_loose_dict_request_body():
+    """路由层不得以任何等价写法声明裸 dict 请求体。"""
+    bad = {}
+    for rel in _ROUTERS:
+        hits = [f"{fn}({arg}) 行 {ln}" for fn, arg, ln in
+                _loose_request_body_params(_tree(rel))]
+        if hits:
+            bad[rel] = hits
+    assert not bad, (
+        "以下接口用了裸 dict 的等价写法作为请求体："
+        + "；".join(f"{k} → {v}" for k, v in bad.items()))
 
 
 # ---------------------------------------------------------------- A6 多表写要事务

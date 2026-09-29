@@ -7,6 +7,7 @@ from backend.repositories import classes as classes_repo
 from backend.repositories import dashboard as dashboard_repo
 from backend.repositories import settings as settings_repo
 from backend.repositories import users as users_repo
+from backend.schemas.dashboard import ThresholdsUpdate
 from backend.vision.monitor_session import manager
 from .auth_router import current_user
 from .tasks import TEACHER_ROLES, can_manage
@@ -115,13 +116,13 @@ def get_thresholds(user=Depends(current_user)):
 
 
 @router.put("/thresholds")
-def update_thresholds(payload: dict, user=Depends(current_user)):
+def update_thresholds(payload: ThresholdsUpdate, user=Depends(current_user)):
     _teacher_only(user)
     now = db.now()
-    for name, key in THRESHOLD_KEYS.items():
-        if name in payload:
-            settings_repo.upsert_setting(key, str(int(payload[name])), now)
-    auth.audit(user, "update_alert_thresholds", f"更新预警阈值 {payload}")
+    provided = payload.provided()
+    for name, value in provided.items():
+        settings_repo.upsert_setting(THRESHOLD_KEYS[name], str(int(value)), now)
+    auth.audit(user, "update_alert_thresholds", f"更新预警阈值 {provided}")
     return manager_thresholds()
 
 

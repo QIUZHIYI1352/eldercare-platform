@@ -8,6 +8,7 @@ from backend import database as db
 from backend.repositories import classes as classes_repo
 from backend.repositories import users as users_repo
 from backend.roles import NURSING_STUDENT
+from backend.schemas.users import UserCreate
 from config import ROLES
 from .auth_router import current_user
 
@@ -27,29 +28,19 @@ def list_users(user=Depends(current_user)):
 
 
 @router.post("")
-def create_user(payload: dict, user=Depends(current_user)):
+def create_user(payload: UserCreate, user=Depends(current_user)):
     auth.require_role(user, ["admin"])
-    username = (payload.get("username") or "").strip()
-    password = payload.get("password") or ""
-    if not username or not password:
-        raise HTTPException(status_code=400, detail="用户名与密码必填")
-    if len(username) < 3 or len(username) > 64:
-        raise HTTPException(status_code=400, detail="用户名长度需在 3~64 位之间")
-    if any(ch.isspace() for ch in username):
-        raise HTTPException(status_code=400, detail="用户名不能包含空格")
-    if len(password) < 6:
-        raise HTTPException(status_code=400, detail="密码至少 6 位")
+    username = payload.username
+    password = payload.password
     if users_repo.exists_username(username):
         raise HTTPException(status_code=409, detail="用户名已存在")
-    role = payload.get("role") or NURSING_STUDENT
-    if role not in ROLES:
-        raise HTTPException(status_code=400, detail="非法角色")
+    role = payload.role or NURSING_STUDENT
     uid = users_repo.create(
         db.gen_id("user"), username=username,
         password_hash=auth.hash_password(password),
-        name=(payload.get("name") or username)[:64], role=role,
-        organization=(payload.get("organization") or "")[:128],
-        phone=(payload.get("phone") or "")[:32], created_at=db.now(),
+        name=payload.name or username, role=role,
+        organization=payload.organization, phone=payload.phone,
+        created_at=db.now(),
     )
     auth.audit(user, "create_user", f"创建用户 {username}({ROLES[role]})")
     return {"id": uid}

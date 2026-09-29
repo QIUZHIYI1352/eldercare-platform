@@ -5,6 +5,7 @@ from backend import auth
 from backend import database as db
 from backend.repositories import classes as classes_repo
 from backend.repositories import users as users_repo
+from backend.schemas.classes import AddMembersRequest, ClassCreate, ClassUpdate
 from .auth_router import current_user
 from .tasks import TEACHER_ROLES, STUDENT_ROLES, can_manage
 
@@ -21,17 +22,14 @@ def list_classes(user=Depends(current_user)):
 
 
 @router.post("")
-def create_class(payload: dict, user=Depends(current_user)):
+def create_class(payload: ClassCreate, user=Depends(current_user)):
     if user["role"] not in TEACHER_ROLES:
         raise HTTPException(status_code=403, detail="无权限")
-    name = (payload.get("name") or "").strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="班级名称必填")
     cid = classes_repo.create(
-        db.gen_id("cls"), name=name, owner_user_id=user["id"],
-        description=payload.get("description") or "", created_at=db.now(),
+        db.gen_id("cls"), name=payload.name, owner_user_id=user["id"],
+        description=payload.description, created_at=db.now(),
     )
-    auth.audit(user, "create_class", f"创建班级 {name}")
+    auth.audit(user, "create_class", f"创建班级 {payload.name}")
     return {"id": cid}
 
 
@@ -45,12 +43,14 @@ def _get_class(cid, user):
 
 
 @router.put("/{cid}")
-def update_class(cid: str, payload: dict, user=Depends(current_user)):
+def update_class(cid: str, payload: ClassUpdate, user=Depends(current_user)):
     row = _get_class(cid, user)
     classes_repo.update(
         cid,
-        name=(payload.get("name") or row["name"]).strip(),
-        description=payload.get("description") or row["description"],
+        # name 传空 = 不修改（旧代码 `or row["name"]` 的语义）
+        name=payload.name or row["name"],
+        description=(payload.description if payload.description is not None
+                     else row["description"]),
     )
     auth.audit(user, "update_class", f"更新班级 {row['name']}")
     return {"ok": True}
@@ -75,12 +75,10 @@ def list_members(cid: str, user=Depends(current_user)):
 
 
 @router.post("/{cid}/members")
-def add_members(cid: str, payload: dict, user=Depends(current_user)):
+def add_members(cid: str, payload: AddMembersRequest, user=Depends(current_user)):
     _get_class(cid, user)
-    usernames = [(u or "").strip() for u in payload.get("usernames") or []]
-    usernames = [u for u in usernames if u]
     added, errors = [], []
-    for uname in usernames:
+    for uname in payload.cleaned:
         row = users_repo.find_by_username(uname)
         if not row:
             errors.append(f"账号不存在: {uname}")

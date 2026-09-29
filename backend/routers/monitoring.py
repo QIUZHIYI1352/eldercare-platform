@@ -10,6 +10,9 @@ from backend.repositories import actions as actions_repo
 from backend.repositories import monitoring_records as records_repo
 from backend.repositories import processes as processes_repo
 from backend.roles import VIEW_ALL_SESSIONS_ROLES
+from backend.schemas.monitoring import (MonitorSessionStart,
+                                        MonitoringRecordCreate,
+                                        MonitoringRecordFinish)
 from backend.vision.monitor_session import manager
 from .auth_router import current_user
 
@@ -22,22 +25,22 @@ def list_records(user=Depends(current_user)):
 
 
 @router.post("/records")
-def create_record(payload: dict, user=Depends(current_user)):
+def create_record(payload: MonitoringRecordCreate, user=Depends(current_user)):
     rid = records_repo.start(
         db.gen_id("mon"),
-        device_id=payload.get("device_id"), process_id=payload.get("process_id"),
+        device_id=payload.device_id, process_id=payload.process_id,
         user_id=user["id"], started_at=db.now(),
     )
     return {"id": rid}
 
 
 @router.post("/records/{rid}/finish")
-def finish_record(rid: str, payload: dict, user=Depends(current_user)):
+def finish_record(rid: str, payload: MonitoringRecordFinish, user=Depends(current_user)):
     records_repo.finish(
         rid, ended_at=db.now(),
-        detected_actions=payload.get("detected_actions"),
-        missed_steps=payload.get("missed_steps"),
-        completed_steps=payload.get("completed_steps"),
+        detected_actions=payload.detected_actions,
+        missed_steps=payload.missed_steps,
+        completed_steps=payload.completed_steps,
     )
     return {"ok": True}
 
@@ -60,10 +63,10 @@ def live_state(user=Depends(current_user)):
 # ---------- Web 内嵌实时监控会话 ----------
 
 @router.post("/sessions")
-def start_session(payload: dict, user=Depends(current_user)):
+def start_session(payload: MonitorSessionStart, user=Depends(current_user)):
     """创建监控会话：{source, process_id} -> {session_id}"""
-    source = (payload.get("source") or "0").strip()
-    process_id = payload.get("process_id") or ""
+    source = payload.source
+    process_id = payload.process_id
     process = processes_repo.get(process_id)
     if not process:
         raise HTTPException(status_code=400, detail="请选择有效的护理流程")

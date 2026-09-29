@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from backend import auth
 from backend import database as db
 from backend.repositories import devices as devices_repo
+from backend.schemas.devices import DeviceCreate, DeviceUpdate
 from .auth_router import current_user
 from .tasks import TEACHER_ROLES
 
@@ -30,33 +31,31 @@ def list_devices(user=Depends(current_user)):
 
 
 @router.post("")
-def create_device(payload: dict, user=Depends(current_user)):
+def create_device(payload: DeviceCreate, user=Depends(current_user)):
     _require_manager(user)
-    name = (payload.get("name") or "").strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="设备名称必填")
     did = devices_repo.create(
-        db.gen_id("dev"), name=name, type_=payload.get("type") or "USB摄像头",
-        url=payload.get("url") or "0", location=payload.get("location") or "",
-        privacy_mask=payload.get("privacy_mask", True), created_at=db.now(),
+        db.gen_id("dev"), name=payload.name, type_=payload.type or "USB摄像头",
+        url=payload.url or "0", location=payload.location,
+        privacy_mask=payload.privacy_mask, created_at=db.now(),
     )
-    auth.audit(user, "create_device", f"添加监控设备 {name}")
+    auth.audit(user, "create_device", f"添加监控设备 {payload.name}")
     return {"id": did}
 
 
 @router.put("/{did}")
-def update_device(did: str, payload: dict, user=Depends(current_user)):
+def update_device(did: str, payload: DeviceUpdate, user=Depends(current_user)):
     _require_manager(user)
     row = devices_repo.get(did)
     if not row:
         raise HTTPException(status_code=404, detail="设备不存在")
     devices_repo.update(
         did,
-        name=payload.get("name") or row["name"],
-        type_=payload.get("type") or row["type"],
-        url=payload.get("url") or row["url"],
-        location=payload.get("location") or row["location"],
-        privacy_mask=payload.get("privacy_mask", row["privacy_mask"]),
+        name=payload.name or row["name"],
+        type_=payload.type or row["type"],
+        url=payload.url or row["url"],
+        location=payload.location or row["location"],
+        privacy_mask=(payload.privacy_mask if payload.privacy_mask is not None
+                      else row["privacy_mask"]),
     )
     auth.audit(user, "update_device", f"更新监控设备 {row['name']}")
     return {"ok": True}

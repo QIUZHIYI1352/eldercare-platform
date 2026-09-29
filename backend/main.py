@@ -29,6 +29,11 @@ async def lifespan(app):
 
 app = FastAPI(title="智慧实训规范平台", version="1.0.0", lifespan=lifespan)
 
+# 请求体校验失败统一成 400 + 中文 detail（FastAPI 默认是 422 + 英文错误数组，
+# 前端读不懂）。必须在路由注册前装好，理由见 backend/validation.py。
+from backend import validation
+validation.install(app)
+
 # 跨域：默认仅放开本地开发常用来源，可用环境变量 CORS_ORIGINS 覆盖
 # （多个来源用逗号分隔；设为 * 表示不限制，仅建议内网/调试环境使用）
 _origins_raw = os.environ.get(

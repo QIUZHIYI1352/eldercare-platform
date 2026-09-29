@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from backend import auth
 from backend import database as db
 from backend.repositories import actions as actions_repo
+from backend.schemas.actions import ActionPayload
 from .auth_router import current_user
 from .tasks import TEACHER_ROLES
 
@@ -53,9 +54,6 @@ JOINT_FIELDS = [
     {"key": "head_height", "label": "头相对肩高", "note": "负=头高于肩；低头/深弯腰时变大"},
 ]
 
-_TEMPLATE_TYPES = {"rule", "sequence"}
-
-
 def _summarize(row):
     """把 template_data 摘要化，避免列表接口返回过大的向量数据。
 
@@ -65,28 +63,9 @@ def _summarize(row):
     return actions_repo._summarize(row)
 
 
-def _validate(payload):
-    """校验并返回 (template_type, conditions, template_data)。"""
-    ttype = payload.get("template_type") or "rule"
-    if ttype not in _TEMPLATE_TYPES:
-        raise HTTPException(status_code=400, detail=f"非法模板类型: {ttype}")
-    conditions = payload.get("conditions") or []
-    template_data = payload.get("template_data") or {}
-
-    if ttype == "rule":
-        if not conditions:
-            raise HTTPException(status_code=400, detail="规则类型至少需要一条判定条件")
-        valid_keys = {f["key"] for f in JOINT_FIELDS}
-        for c in conditions:
-            if c.get("joint") not in valid_keys:
-                raise HTTPException(status_code=400, detail=f"未知关节特征: {c.get('joint')}")
-    else:  # sequence
-        vectors = template_data.get("vectors") if isinstance(template_data, dict) else None
-        if not vectors or not isinstance(vectors, list) or len(vectors) < 2:
-            raise HTTPException(status_code=400, detail="序列类型需要有效的骨骼序列数据(vectors)")
-        template_data.setdefault("threshold", 8.0)
-        template_data.setdefault("frames", len(vectors))
-    return ttype, conditions, template_data
+# 请求体校验（模板类型、条件关节白名单、序列 vectors 长度）已迁到
+# backend.schemas.actions.ActionPayload —— 见该模块的 model_validator。
+# 原先的 _validate() 与 _TEMPLATE_TYPES 在这里，S8 后不再需要。
 
 
 @router.get("/fields")
@@ -108,42 +87,40 @@ def list_actions(user=Depends(current_user)):
 
 
 @router.post("")
-def create_action(payload: dict, user=Depends(current_user)):
+def create_action(payload: ActionPayload, user=Depends(current_user)):
     _require_manager(user)
-    name = (payload.get("name") or "").strip()
+    name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="动作名称必填")
-    ttype, conditions, template_data = _validate(payload)
     aid = actions_repo.create(
         db_gen_id("act"), name=name,
-        category=payload.get("category") or "通用",
-        description=payload.get("description") or "",
-        conditions=conditions,
-        duration=payload.get("duration") or 1.0,
-        sample_ref=payload.get("sample_ref") or "",
-        template_type=ttype, template_data=template_data,
+        category=payload.category or "通用",
+        description=payload.description or "",
+        conditions=[c.model_dump() for c in payload.conditions],
+        duration=payload.duration,
+        sample_ref=payload.sample_ref or "",
+        template_type=payload.resolved_template_type, template_data=payload.template_data,
         created_by=user["id"], created_at=db_now(),
     )
-    auth.audit(user, "create_action", f"新增识别动作 {name}({ttype})")
+    auth.audit(user, "create_action", f"新增识别动作 {name}({payload.resolved_template_type})")
     return {"id": aid}
 
 
 @router.put("/{aid}")
-def update_action(aid: str, payload: dict, user=Depends(current_user)):
+def update_action(aid: str, payload: ActionPayload, user=Depends(current_user)):
     _require_manager(user)
     row = actions_repo.get(aid)
     if not row:
         raise HTTPException(status_code=404, detail="动作不存在")
-    ttype, conditions, template_data = _validate(payload)
     actions_repo.update(
         aid,
-        name=payload.get("name") or row["name"],
-        category=payload.get("category") or row["category"],
-        description=payload.get("description") or row["description"],
-        conditions=conditions,
-        duration=payload.get("duration", row["duration"]),
-        sample_ref=payload.get("sample_ref") or row["sample_ref"],
-        template_type=ttype, template_data=template_data,
+        name=payload.name or row["name"],
+        category=payload.category or row["category"],
+        description=payload.description or row["description"],
+        conditions=[c.model_dump() for c in payload.conditions],
+        duration=payload.duration,
+        sample_ref=payload.sample_ref or row["sample_ref"],
+        template_type=payload.resolved_template_type, template_data=payload.template_data,
     )
     auth.audit(user, "update_action", f"更新识别动作 {row['name']}")
     return {"ok": True}
