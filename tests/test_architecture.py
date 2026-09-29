@@ -383,6 +383,84 @@ def _callee_name(call_node):
     return f"{mod}.{f.attr}"
 
 
+def _is_a_write(node, repo_writes):
+    """这个调用节点是不是一次写库。"""
+    if not isinstance(node, ast.Call):
+        return False
+    f = node.func
+    name = (f.attr if isinstance(f, ast.Attribute)
+            else f.id if isinstance(f, ast.Name) else "")
+    if name in ("execute", "executemany") and node.args:
+        text = _sql_literal_text(node.args[0])
+        return bool(text and _WRITE_SQL_RE.search(text))
+    return _callee_name(node) in repo_writes
+
+
+def _writes_outside_tx(node, repo_writes, in_tx=False):
+    """沿控制流求「**不在事务内**执行的最大写次数」。
+
+    与「有没有出现过 transaction」的区别很关键：后者会把
+
+        def f():
+            m.delete(x)              # 事务外
+            with db.transaction():
+                n.delete(x)
+
+    判成合规（因为函数里确实出现过 `transaction`）。这里逐层携带
+    `in_tx` 状态：进入 `with db.transaction():` 的 body 时置真，于是
+    只有**真正落在事务块外**的写才计入。
+
+    `with` 块内是嵌套函数时不算（另一作用域）；`with` 的上下文表达式
+    本身（`db.transaction()` 那个调用）不是写操作，不影响计数。
+    """
+    def walk_block(stmts, in_tx):
+        acc = 0
+        for st in stmts:
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue  # 另一作用域
+            if isinstance(st, ast.If):
+                acc += max(walk_block(st.body, in_tx),
+                           walk_block(st.orelse, in_tx))
+                continue
+            if isinstance(st, (ast.For, ast.AsyncFor, ast.While)):
+                acc += max(walk_block(st.body, in_tx),
+                           walk_block(st.orelse, in_tx))
+                continue
+            if isinstance(st, ast.Try):
+                branch = [walk_block(st.body, in_tx)]
+                branch += [walk_block(h.body, in_tx) for h in st.handlers]
+                acc += max(branch) + walk_block(st.orelse, in_tx) \
+                    + walk_block(st.finalbody, in_tx)
+                continue
+            if isinstance(st, (ast.With, ast.AsyncWith)):
+                # 事务块？则块内的写不算「事务外」。
+                inner = in_tx or _is_tx_with(st)
+                acc += walk_block(st.body, inner)
+                continue
+            # 普通语句：数它内部的写调用，且只在「不在事务内」时计入。
+            if not in_tx:
+                for sub in ast.walk(st):
+                    if _is_a_write(sub, repo_writes):
+                        acc += 1
+        return acc
+
+    return walk_block(node, in_tx)
+
+
+def _is_tx_with(stmt):
+    """这个 with 语句是不是 `with db.transaction():`。"""
+    for item in stmt.items:
+        ctx = item.context_expr
+        if not isinstance(ctx, ast.Call):
+            continue
+        f = ctx.func
+        name = (f.attr if isinstance(f, ast.Attribute)
+                else f.id if isinstance(f, ast.Name) else "")
+        if name in _TX_NAMES:
+            return True
+    return False
+
+
 def _multi_write_without_tx(tree, repo_writes=frozenset()):
     """返回 [(函数名, 行号, 写语句数)]：同一函数里 ≥2 次写库但没开事务。
 
@@ -393,38 +471,31 @@ def _multi_write_without_tx(tree, repo_writes=frozenset()):
     只认第 1 种会让 A6 在「SQL 下沉到仓储」这一步之后静默失效——
     路由里那句 `db.execute("DELETE FROM classes ...")` 变成了
     `classes_repo.remove_all_members(cid)`，判据数不到，违规凭空消失。
+
+    两个精度要求：
+    - 计数按**控制流**：互斥分支（`if/else`）不累加，只取较大值；
+    - 计数按**事务块**：包在 `with db.transaction():` 里的写不算违规，
+      但**块外的写照常算**——不能因为函数里出现过 transaction 就整段放过。
     """
     out = []
     for n in ast.walk(tree):
         if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        writes, has_tx = 0, False
-        for c in ast.walk(n):
-            if not isinstance(c, ast.Call):
-                continue
-            f = c.func
-            name = (f.attr if isinstance(f, ast.Attribute)
-                    else f.id if isinstance(f, ast.Name) else "")
-            if name in _TX_NAMES:
-                has_tx = True
-            elif name in ("execute", "executemany") and c.args:
-                text = _sql_literal_text(c.args[0])
-                if text and _WRITE_SQL_RE.search(text):
-                    writes += 1
-            elif _callee_name(c) in repo_writes:
-                writes += 1
-        if writes >= 2 and not has_tx:
+        writes = _writes_outside_tx(n.body, repo_writes)
+        if writes >= 2:
             out.append((n.name, n.lineno, writes))
     return out
 
 
-@pytest.mark.xfail(reason="技术债：多表写未包事务，S9 引入 db.transaction() 后摘掉",
-                   strict=False)
 def test_multi_table_writes_are_atomic():
     """同一请求内的多表写必须原子。
 
     数据层每条语句单独 commit，于是「删用户」这种三步操作中途失败会留下
     不一致状态（用户删了、会话还在 → 幽灵登录态）。
+
+    技术债已于 S9 还清：`delete_user`（3 张表）与 `delete_class`（2 张表）
+    都包进了 `with db.transaction():`。判据保留在此，防止后续新增的多表写
+    绕过事务。
     """
     files = [rel for d in _WRITE_PATH_DIRS for rel in _py_files(d)]
     repo_writes = _repo_write_functions()
@@ -433,6 +504,42 @@ def test_multi_table_writes_are_atomic():
         for fn, ln, writes in _multi_write_without_tx(_tree(rel), repo_writes):
             bad.append(f"{rel}:{ln} {fn}() 有 {writes} 次写库但未开事务")
     assert not bad, "以下多表写需要包进 db.transaction()：" + "；".join(bad)
+
+
+def test_a6_write_counter_handles_control_flow():
+    """元测试：A6 的写次数计数必须区分「顺序」与「互斥」与「事务内外」。
+
+    这三条精度都是**踩过坑才加上**的，任何一条退化都会让 A6 变成误报源
+    或假绿源：
+
+    - 简单累加（不按控制流）会把 `if/else` 里的 upsert 误报成多表写
+      （`settings.upsert_setting` 就撞上过）；
+    - 只看「函数内是否出现过 transaction」会把「事务外 2 次写 + 事务内 1 次」
+      整段放过——真实的漏洞样子是「事务块包了一半」。
+    """
+    rw = {"m.delete", "n.delete"}
+
+    def count(src):
+        hits = _multi_write_without_tx(ast.parse(src), rw)
+        return hits[0][2] if hits else 0
+
+    # 顺序执行：相加
+    assert count("def f(x):\n    m.delete(x)\n    n.delete(x)\n") == 2
+    # if/else 互斥：取较大值（都只写 1 次 → 0）
+    assert count("def f(x):\n    if x:\n        m.delete(x)\n"
+                 "    else:\n        n.delete(x)\n") == 0
+    # 顺序 + 循环体（循环按一次计）：1 + 2 = 3
+    assert count("def f(xs):\n    m.delete(1)\n    for x in xs:\n"
+                 "        m.delete(x)\n        n.delete(x)\n") == 3
+    # 全包事务：合规
+    assert count("def f(x):\n    with db.transaction():\n"
+                 "        m.delete(x)\n        n.delete(x)\n") == 0
+    # 事务只包了一半：块外的 2 次写仍要报
+    assert count("def f(x):\n    m.delete(x)\n    n.delete(x)\n"
+                 "    with db.transaction():\n        m.delete(x)\n") == 2
+    # 块外 1 次 + 块内 1 次：事务外的写只有 1 次，不足 2 → 不报
+    assert count("def f(x):\n    m.delete(x)\n"
+                 "    with db.transaction():\n        n.delete(x)\n") == 0
 
 
 # ---------------------------------------------------------------- A7 上帝类上限

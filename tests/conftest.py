@@ -78,12 +78,22 @@ CREATE TABLE IF NOT EXISTS tasks (
 
 
 class SqliteShim:
-    """实现 backend.database 的公开函数，落到内存 SQLite。"""
+    """实现 backend.database 的公开函数，落到内存 SQLite。
+
+    事务语义与生产对齐：`execute` 默认立即提交；在 `with database.transaction():`
+    块内则不提交，由最外层退出时统一 commit / rollback。
+
+    **为什么垫片必须实现事务**（而不是简单地每次 commit）：
+    `A6` 的验收就是「多表写中途失败能否回滚」。若垫片无视事务、逐句提交，
+    那么即使生产代码忘了包事务、或把 rollback 写成了 commit，测试也一律通过
+    —— 那等于这条约束在测试环境里根本没有可观测性。
+    """
 
     def __init__(self):
         self.conn = sqlite3.connect(":memory:", check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(_DDL)
+        self._in_tx = False
 
     @staticmethod
     def translate(sql):
@@ -105,7 +115,40 @@ class SqliteShim:
 
     def execute(self, sql, params=()):
         self.conn.execute(self.translate(sql), tuple(params or ()))
-        self.conn.commit()
+        if not self._in_tx:
+            self.conn.commit()
+
+    def transaction(self):
+        """返回与生产 `db.transaction` 同形（可做 with）的事务对象。"""
+        return _ShimTransaction(self)
+
+
+class _ShimTransaction:
+    """SQLite 垫片的事务：最外层 commit/rollback，内层复用。"""
+
+    def __init__(self, shim):
+        self._shim = shim
+        self._owns = False
+
+    def __enter__(self):
+        if self._shim._in_tx:
+            return self  # 嵌套：交给最外层
+        self._shim.conn.execute("BEGIN")
+        self._shim._in_tx = True
+        self._owns = True
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if not self._owns:
+            return False
+        try:
+            if exc_type is None:
+                self._shim.conn.commit()
+            else:
+                self._shim.conn.rollback()
+        finally:
+            self._shim._in_tx = False
+        return False
 
 
 @pytest.fixture()
@@ -118,6 +161,7 @@ def shim(monkeypatch):
     monkeypatch.setattr(database, "query", s.query)
     monkeypatch.setattr(database, "query_one", s.query_one)
     monkeypatch.setattr(database, "execute", s.execute)
+    monkeypatch.setattr(database, "transaction", s.transaction)
     monkeypatch.setattr(database, "now", lambda: int(time.time()))
     monkeypatch.setattr(
         database, "gen_id", lambda prefix="id": f"{prefix}_{uuid.uuid4().hex[:12]}")

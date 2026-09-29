@@ -59,11 +59,11 @@ def update_class(cid: str, payload: dict, user=Depends(current_user)):
 @router.delete("/{cid}")
 def delete_class(cid: str, user=Depends(current_user)):
     row = _get_class(cid, user)
-    # 班级 + 成员关系两张表：目前无事务包裹（见 S9）。
-    # 顺序刻意先删成员再删班级：万一中断，留下的是「班级还在但花名册空了」，
-    # 比「班级没了成员却指向一个不存在的班级」更容易人工修复。
-    classes_repo.remove_all_members(cid)
-    classes_repo.delete(cid)
+    # 班级 + 成员关系必须一起成功：否则会留下「班级没了、成员关系还在」
+    # 的孤儿行，之后按 class_id 取人会读到不存在的班级。
+    with db.transaction():
+        classes_repo.remove_all_members(cid)
+        classes_repo.delete(cid)
     auth.audit(user, "delete_class", f"删除班级 {row['name']}")
     return {"ok": True}
 

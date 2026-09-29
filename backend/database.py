@@ -2,14 +2,32 @@
 
 兼容约定：路由与 CLI 的 SQL 继续使用 sqlite 风格 ? 占位符，
 由 convert_placeholders 统一转换为 MySQL 的 %s。
+
+## 事务（S9）
+
+默认每条语句自成一个事务（连接即开即关、autocommit=True）。跨表操作需要
+原子性时用 `with db.transaction():` 包起来，块内的 query/execute 会复用
+**同一个连接**，退出时一次性提交、异常时回滚。
+
+实现要点是「把当前事务的连接挂在调用线程上」：
+- 普通查询照旧短连接（不引入连接池，行为与改动前逐字一致）；
+- 事务块内改用那条长连接，于是同一事务的多条语句真的看得见彼此；
+- 事务结束后连接立即关闭，不留状态给下一个请求。
+
+刻意**不做嵌套事务**（块中再开块直接复用外层连接，不引入 savepoint）：
+本项目的多表写都是扁平的 2~3 步，嵌套只会增加「回滚到哪一层」的歧义。
 """
 import json
+import threading
 import time
 import uuid
 
 import pymysql
 
 import config
+
+# 当前线程正在进行的显式事务连接（None 表示没有事务，走短连接）。
+_local = threading.local()
 
 
 def convert_placeholders(sql):
@@ -54,6 +72,62 @@ def get_conn():
         database=config.MYSQL_DB, charset="utf8mb4",
         cursorclass=pymysql.cursors.DictCursor, autocommit=True,
     )
+
+
+def _active_conn():
+    """当前线程的事务连接；没有事务时返回 None。"""
+    return getattr(_local, "conn", None)
+
+
+class transaction:
+    """把块内的多条写库合成一个事务。
+
+        with db.transaction():
+            repo_a.delete(x)      # 与下一句在同一个连接、同一个事务
+            repo_b.delete(x)
+
+    块内任一句抛异常 → 整体回滚，不会留下「前两步成功、第三步失败」的
+    中间状态（这正是 A6 要防的：删用户删了一半，会话还在 → 幽灵登录态）。
+
+    **不支持嵌套**：内层 `with` 直接复用外层连接，内层退出不提交也不回滚
+    （由最外层统一决定）。与其做 savepoint，不如让「一次请求一个事务」
+    这个更强的约束成立。
+    """
+
+    def __init__(self):
+        self._conn = None
+        self._owns = False
+
+    def __enter__(self):
+        existing = _active_conn()
+        if existing is not None:
+            # 已在事务中：复用外层连接，本次不接管提交/回滚。
+            self._conn, self._owns = existing, False
+            return self
+        conn = get_conn()
+        # 事务期间关掉 autocommit，由本对象显式 commit/rollback。
+        conn.autocommit(False)
+        _local.conn = conn
+        self._conn, self._owns = conn, True
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if not self._owns:
+            return False  # 内层不接管，交给最外层
+        try:
+            if exc_type is None:
+                self._conn.commit()
+            else:
+                self._conn.rollback()
+        finally:
+            # 必须无条件清掉线程状态：否则一个失败的请求会把坏连接
+            # 留给同一线程的下一个请求（表现为「事务外也读不到数据」）。
+            _local.conn = None
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+        return False  # 异常照常向上抛
 
 
 _DDL = """
@@ -245,6 +319,12 @@ def gen_id(prefix="id") -> str:
 
 
 def query(sql, params=()):
+    conn = _active_conn()
+    if conn is not None:
+        # 事务内：复用同一条连接，才能看见本事务尚未提交的写入。
+        with conn.cursor() as cur:
+            cur.execute(_prepare_sql(sql, params), params or None)
+            return list(cur.fetchall())
     conn = get_conn()
     try:
         with conn.cursor() as cur:
@@ -260,6 +340,12 @@ def query_one(sql, params=()):
 
 
 def execute(sql, params=()):
+    conn = _active_conn()
+    if conn is not None:
+        # 事务内：不 commit——由 `with db.transaction()` 退出时统一提交。
+        with conn.cursor() as cur:
+            cur.execute(_prepare_sql(sql, params), params or None)
+        return
     conn = get_conn()
     try:
         with conn.cursor() as cur:

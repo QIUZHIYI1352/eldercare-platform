@@ -1,4 +1,6 @@
 """用户管理接口"""
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 
 from backend import auth
@@ -8,6 +10,8 @@ from backend.repositories import users as users_repo
 from backend.roles import NURSING_STUDENT
 from config import ROLES
 from .auth_router import current_user
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
@@ -56,10 +60,15 @@ def delete_user(uid: str, user=Depends(current_user)):
     auth.require_role(user, ["admin"])
     if uid == user["id"]:
         raise HTTPException(status_code=400, detail="不能删除当前登录的管理员账号")
-    # 用户 + 会话 + 班级关系三张表：目前无事务包裹（见 S9），
-    # 但三处清理均已收敛到仓储，事务边界可以在不改路由的前提下补上。
-    users_repo.delete(uid)
-    users_repo.delete_sessions_of(uid)
-    classes_repo.remove_memberships_of(uid)
+    # 用户 + 会话 + 班级关系三张表必须一起成功：单句提交的话，中途失败会
+    # 留下「用户已删、会话还在」的幽灵登录态（旧 token 仍能通过鉴权）。
+    try:
+        with db.transaction():
+            users_repo.delete(uid)
+            users_repo.delete_sessions_of(uid)
+            classes_repo.remove_memberships_of(uid)
+    except Exception:
+        logging.getLogger(__name__).exception("删除用户失败 uid=%s", uid)
+        raise HTTPException(status_code=500, detail="删除用户失败，请查看服务端日志")
     auth.audit(user, "delete_user", f"删除用户 {uid}")
     return {"ok": True}
