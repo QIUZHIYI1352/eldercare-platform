@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from backend import auth
 from backend import ratelimit
 from backend import database as db
+from backend.repositories import users as users_repo
 from backend.roles import ELDERLY_CAREGIVER
 from config import ROLES
 
@@ -42,15 +43,14 @@ def login(payload: dict, request: Request):
             status_code=429,
             detail=f"登录尝试过于频繁，请 {ratelimit.retry_after(key, LOGIN_WINDOW) // 60 + 1} 分钟后再试")
 
-    user = db.query_one("SELECT * FROM users WHERE username = ?", (username,))
+    user = users_repo.find_by_username(username, with_password=True)
     if not user or not auth.verify_password(password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="用户名或密码错误")
 
     # 旧哈希（单轮 SHA-256）在登录成功时静默升级为 PBKDF2
     if auth.needs_rehash(user["password_hash"]):
         try:
-            db.execute("UPDATE users SET password_hash=? WHERE id=?",
-                       (auth.hash_password(password), user["id"]))
+            users_repo.update_password_hash(user["id"], auth.hash_password(password))
         except Exception:
             pass
 
@@ -87,15 +87,15 @@ def register(payload: dict, request: Request):
     allowed = [r for r in ROLES if r != "admin"]
     if role not in allowed:
         raise HTTPException(status_code=400, detail="非法角色")
-    if db.query_one("SELECT id FROM users WHERE username = ?", (username,)):
+    if users_repo.exists_username(username):
         raise HTTPException(status_code=409, detail="用户名已存在")
-    uid = db.gen_id("user")
-    db.execute(
-        "INSERT INTO users (id, username, password_hash, name, role, organization, phone, created_at) VALUES (?,?,?,?,?,?,?,?)",
-        (uid, username, auth.hash_password(password), name[:64], role,
-         (payload.get("organization") or "")[:128], (payload.get("phone") or "")[:32], db.now()),
+    uid = users_repo.create(
+        db.gen_id("user"), username=username,
+        password_hash=auth.hash_password(password), name=name[:64], role=role,
+        organization=(payload.get("organization") or "")[:128],
+        phone=(payload.get("phone") or "")[:32], created_at=db.now(),
     )
-    user = db.query_one("SELECT id, username, name, role, organization, phone, created_at FROM users WHERE id = ?", (uid,))
+    user = users_repo.get(uid)
     token = auth.create_session(uid)
     auth.audit(user, "register", f"新用户注册 {username}({ROLES[role]})")
     return {"token": token, "user": user}

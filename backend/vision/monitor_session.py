@@ -11,6 +11,8 @@ import uuid
 
 import config
 from backend import database as db
+from backend.repositories import motion_capture_records as records_repo
+from backend.repositories import training_records as training_repo
 
 try:
     import cv2
@@ -205,31 +207,24 @@ class MonitorSession:
         self.record = {"steps": snapshot, "segments": segments,
                        "score": score, "events": events, "duration": duration}
         rid = db.gen_id("cap")
-        db.execute(
-            "INSERT INTO motion_capture_records "
-            "(id, user_id, task_id, process_id, source, source_type, status, "
-            "started_at, ended_at, steps, segments, frames, score, created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (rid, self.user_id, self.task_id, self.process.get("id", ""),
-             str(self.source), "mediapipe", "finished",
-             int(self._start_wall), int(time.time()),
-             db.json_dump(snapshot), db.json_dump(segments),
-             db.json_dump(self._frames), score, db.now()),
+        records_repo.create(
+            rid, user_id=self.user_id, task_id=self.task_id,
+            process_id=self.process.get("id", ""), source=str(self.source),
+            source_type="mediapipe", status="finished",
+            started_at=int(self._start_wall), ended_at=int(time.time()),
+            steps=snapshot, segments=segments, frames=self._frames, score=score,
+            created_at=db.now(),
         )
         if self.task_id:
             matched = [s["order"] for s in segments if s["result"] == "matched"]
             missed = [s["order"] for s in segments
                       if s["result"] in ("missed", "order_error")]
             trid = db.gen_id("train")
-            db.execute(
-                "INSERT INTO training_records "
-                "(id, user_id, process_id, task_id, capture_record_id, score, "
-                "completed_steps, missed_steps, duration, created_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (trid, self.user_id, self.process.get("id", ""), self.task_id, rid,
-                 score if score is not None else 0.0,
-                 db.json_dump(matched), db.json_dump(missed),
-                 duration, db.now()),
+            training_repo.create(
+                trid, user_id=self.user_id, process_id=self.process.get("id", ""),
+                task_id=self.task_id, capture_record_id=rid, score=score,
+                completed_steps=matched, missed_steps=missed, duration=duration,
+                created_at=db.now(),
             )
         self.record_id = rid
         self._set_state(record_id=rid)

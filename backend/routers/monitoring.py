@@ -6,6 +6,9 @@ from fastapi.responses import StreamingResponse
 
 from backend import auth
 from backend import database as db
+from backend.repositories import actions as actions_repo
+from backend.repositories import monitoring_records as records_repo
+from backend.repositories import processes as processes_repo
 from backend.roles import VIEW_ALL_SESSIONS_ROLES
 from backend.vision.monitor_session import manager
 from .auth_router import current_user
@@ -15,46 +18,42 @@ router = APIRouter(prefix="/api/monitoring", tags=["monitoring"])
 
 @router.get("/records")
 def list_records(user=Depends(current_user)):
-    rows = db.query("SELECT * FROM monitoring_records ORDER BY started_at DESC LIMIT 200")
-    for r in rows:
-        r["detected_actions"] = db.json_load(r.get("detected_actions"))
-        r["missed_steps"] = db.json_load(r.get("missed_steps"))
-        r["completed_steps"] = db.json_load(r.get("completed_steps"))
-    return {"items": rows}
+    return {"items": records_repo.list_recent()}
 
 
 @router.post("/records")
 def create_record(payload: dict, user=Depends(current_user)):
-    rid = db.gen_id("mon")
-    db.execute(
-        "INSERT INTO monitoring_records (id, device_id, process_id, user_id, started_at, status) VALUES (?,?,?,?,?,?)",
-        (rid, payload.get("device_id") or "", payload.get("process_id") or "",
-         user["id"], db.now(), "running"),
+    rid = records_repo.start(
+        db.gen_id("mon"),
+        device_id=payload.get("device_id"), process_id=payload.get("process_id"),
+        user_id=user["id"], started_at=db.now(),
     )
     return {"id": rid}
 
 
 @router.post("/records/{rid}/finish")
 def finish_record(rid: str, payload: dict, user=Depends(current_user)):
-    db.execute(
-        "UPDATE monitoring_records SET ended_at=?, detected_actions=?, missed_steps=?, completed_steps=?, status=? WHERE id=?",
-        (db.now(), db.json_dump(payload.get("detected_actions") or []),
-         db.json_dump(payload.get("missed_steps") or []),
-         db.json_dump(payload.get("completed_steps") or []),
-         "finished", rid),
+    records_repo.finish(
+        rid, ended_at=db.now(),
+        detected_actions=payload.get("detected_actions"),
+        missed_steps=payload.get("missed_steps"),
+        completed_steps=payload.get("completed_steps"),
     )
     return {"ok": True}
 
 
 @router.get("/live/state")
 def live_state(user=Depends(current_user)):
-    """返回当前实时识别所需的静态配置（动作模板、流程），供前端/引擎使用。"""
-    actions = db.query("SELECT * FROM actions ORDER BY created_at DESC")
-    for a in actions:
-        a["conditions"] = db.json_load(a.get("conditions"))
-    processes = db.query("SELECT id, name, steps FROM processes")
-    for p in processes:
-        p["steps"] = db.json_load(p.get("steps"))
+    """返回当前实时识别所需的静态配置（动作模板、流程），供前端/引擎使用。
+
+    动作模板用 summary 形状（template_data 换成 template_frames /
+    template_threshold）：这是「供前端展示与静态配置」的接口，
+    序列模板的完整 vectors 可能上千帧 × 16 维，全量返回会让响应体失控。
+    需要完整模板数据的调用方走 GET /api/actions/{aid}。
+    本接口目前没有前端调用方，改形状不影响既有页面。
+    """
+    actions = actions_repo.list_all(summary=True, newest_first=True)
+    processes = processes_repo.list_brief()
     return {"actions": actions, "processes": processes}
 
 
@@ -65,14 +64,10 @@ def start_session(payload: dict, user=Depends(current_user)):
     """创建监控会话：{source, process_id} -> {session_id}"""
     source = (payload.get("source") or "0").strip()
     process_id = payload.get("process_id") or ""
-    process = db.query_one("SELECT * FROM processes WHERE id = ?", (process_id,))
+    process = processes_repo.get(process_id)
     if not process:
         raise HTTPException(status_code=400, detail="请选择有效的护理流程")
-    process["steps"] = db.json_load(process.get("steps"))
-    actions = db.query("SELECT * FROM actions ORDER BY created_at")
-    for a in actions:
-        a["conditions"] = db.json_load(a.get("conditions"))
-        a["template_data"] = db.json_load(a.get("template_data"), {})
+    actions = actions_repo.list_all()
     try:
         sid = manager.start(source, process, actions, user["id"])
     except Exception:

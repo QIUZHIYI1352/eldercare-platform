@@ -19,7 +19,7 @@
 
 | 标记 | 约束 | 由哪一步还债 |
 |---|---|---|
-| xfail | A1 路由层不得出现 SQL | S6/S7 引入仓储层与服务层 |
+| —     | A1 路由层不得出现 SQL | 已完成（S6 引入仓储层，103 处 SQL 全部下沉） |
 | —     | A2 视觉层不得 print | 已完成（S4 引入 logging） |
 | —     | A3 角色集合只允许在 roles.py 定义 | 已完成（S2） |
 | —     | A4 可授权特征集 == 特征向量维度集 | 已完成（S1） |
@@ -94,9 +94,10 @@ _BACKEND = _py_files("backend")
 # 架构约束原则上要覆盖整个代码库，只盯 backend/ 会漏掉一半调用方。
 _PROJECT = _BACKEND + [f for f in _root_scripts() if f not in _BACKEND]
 
-# 请求路径上的写操作目录（种子数据与 CLI 脚本刻意不在其列：
-# seed() 是幂等的初始化，失败后重跑即可，不构成「部分成功」的数据不一致）
-_WRITE_PATH_DIRS = ["backend/routers", "backend/services"]
+# 请求路径上的写操作目录。仓储层也必须在列：SQL 搬进仓储之后，
+# 「一次请求里写了哪几张表」这件事只有仓储层看得见——只扫路由层会
+# 让 A6 静默失效（路由变成一句 `repo.foo()`，判据看不见里面的写）。
+_WRITE_PATH_DIRS = ["backend/routers", "backend/services", "backend/repositories"]
 
 
 # ---------------------------------------------------------------- A1 路由层无 SQL
@@ -110,30 +111,99 @@ _SQL_RE = re.compile(
 )
 
 
-def _string_constants(tree):
-    return [n.value for n in ast.walk(tree)
-            if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+def _sql_literal_text(node):
+    """从一个 AST 节点里取出「静态可判定」的 SQL 文本。
+
+    认三种形态：
+    - `ast.Constant`：直接的字面量（`db.execute("DELETE FROM t WHERE id=?")`）
+    - `ast.JoinedStr`：f-string —— 仓储层普遍用 `f"DELETE FROM {TABLE}"`，
+      只看 Constant 会把**全部仓储写函数漏掉**（本判据一度因此假绿）
+    - `ast.BinOp`：`"DELETE FROM " + TABLE` 这种拼接
+
+    取不出静态文本就返回 None（不猜）——宁可漏报，也不误报。
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        # f-string：把字面量片段拼起来即可；插值部分对「是不是 SQL」
+        # 这个判断无关（表名在不在，SELECT/INSERT 关键字都已经在字面量里）。
+        parts = []
+        for v in node.values:
+            if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                parts.append(v.value)
+            else:
+                parts.append(" ")
+        return "".join(parts)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _sql_literal_text(node.left), _sql_literal_text(node.right)
+        if left is not None and right is not None:
+            return left + right
+    return None
+
+
+def _sql_call_sites(tree):
+    """返回 [(行号, sql文本)]：所有传给 execute/query/query_one 的静态 SQL。
+
+    只看**实参位置**，不看全文所有字符串——否则注释与 docstring 里提到
+    「SELECT ... FROM」也会被算成违规，判据会退化成需要一堆 ignore 的样子。
+    这是 A1 与 A6 共用的底层判据。
+    """
+    _DB_METHODS = {"execute", "executemany", "query", "query_one"}
+    out = []
+    for c in ast.walk(tree):
+        if not isinstance(c, ast.Call):
+            continue
+        f = c.func
+        name = (f.attr if isinstance(f, ast.Attribute)
+                else f.id if isinstance(f, ast.Name) else "")
+        if name in _DB_METHODS and c.args:
+            text = _sql_literal_text(c.args[0])
+            if text and _SQL_RE.search(text):
+                out.append((c.lineno, _SQL_RE.search(text).group(0).strip()[:48]))
+    return out
 
 
 def _sql_offenders(rel):
-    return [m.group(0).strip()[:48]
-            for s in _string_constants(_tree(rel))
-            for m in [_SQL_RE.search(s)] if m]
+    return [f"行 {ln}: {snippet}"
+            for ln, snippet in _sql_call_sites(_tree(rel))]
 
 
-@pytest.mark.xfail(reason="技术债：路由层仍直接写 SQL，S6/S7 引入仓储层与服务层后摘掉",
-                   strict=False)
 def test_routers_contain_no_sql():
     """路由层只做 HTTP 契约，SQL 属于仓储层。
 
     路由直接写 SQL 会让「业务规则」与「存储细节」耦合在一起：
     换表结构要改路由、同一个查询在多处复制（本项目曾出现 4 处重复取数）。
+
+    技术债已于 S6 还清：14 个路由文件的 103 处 SQL 全部下沉到
+    `backend/repositories/`。判据保留在此，防止后续改动把它加回来。
     """
     bad = {rel: hits for rel in _ROUTERS
            if (hits := _sql_offenders(rel))}
     assert not bad, (
         "以下路由文件直接包含 SQL，应下沉到 backend/repositories/："
         + "；".join(f"{k} → {v[:2]}" for k, v in bad.items()))
+
+
+def test_a1_scans_statements_reachable_from_routers():
+    """元测试：确认 A1 判据能看见「藏在仓储函数后面的 SQL」。
+
+    路由层清零之后，A1 直接扫描路由文件必然通过——但如果它只能看见
+    「路由里写死的 SQL 字符串」，那么任何一处仓储调用都会让它静默失效。
+    这里做两层兜底：
+    1. 判据必须能识别 f-string SQL（仓储层普遍用 `f"SELECT ... FROM {TABLE}"`）；
+    2. 仓库里必须确实存在「写 SQL 的仓储函数」，否则说明下沉根本没发生过。
+    """
+    # 1) f-string 能识别
+    fake = ast.parse('db.execute(f"DELETE FROM {TABLE} WHERE id = ?")')
+    assert _sql_call_sites(fake), "判据认不出 f-string SQL —— 会漏掉整个仓储层"
+
+    # 2) 仓储层确实在写 SQL（否则上面那条判据没意义）
+    repo_files = _py_files("backend/repositories")
+    assert repo_files, "找不到 backend/repositories —— 仓储层不存在"
+    total = sum(len(_sql_call_sites(_tree(rel))) for rel in repo_files)
+    assert total >= 20, (
+        f"仓储层只扫到 {total} 处 SQL，与预期不符："
+        f"要么判据失灵，要么下沉没有真正发生")
 
 
 # ---------------------------------------------------------------- A2 视觉层无 print
@@ -266,8 +336,64 @@ _WRITE_SQL_RE = re.compile(r"\b(INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
 _TX_NAMES = {"transaction", "tx"}
 
 
-def _multi_write_without_tx(tree):
-    """返回 [(函数名, 行号, 写语句数)]：同一函数里 ≥2 次写库但没开事务。"""
+def _writes_things(fn_node):
+    """该函数体内是否出现写库语句（INSERT/UPDATE/DELETE 传给 execute）。"""
+    for c in ast.walk(fn_node):
+        if not isinstance(c, ast.Call):
+            continue
+        f = c.func
+        name = (f.attr if isinstance(f, ast.Attribute)
+                else f.id if isinstance(f, ast.Name) else "")
+        if name in ("execute", "executemany") and c.args:
+            text = _sql_literal_text(c.args[0])
+            if text and _WRITE_SQL_RE.search(text):
+                return True
+    return False
+
+
+def _repo_write_functions():
+    """仓储层里「会写库」的函数名集合。
+
+    形如 `{"classes.remove_all_members", "users.delete", ...}`，
+    以 `模块.函数` 为键，避免不同仓储的同名函数（如都叫 `delete`）互相污染。
+    """
+    out = set()
+    for rel in _py_files("backend/repositories"):
+        mod = os.path.basename(rel)[:-3]
+        for n in ast.walk(_tree(rel)):
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                    and _writes_things(n):
+                out.add(f"{mod}.{n.name}")
+    return out
+
+
+def _callee_name(call_node):
+    """把 `classes_repo.remove_all_members(cid)` 解析成 `classes.remove_all_members`。
+
+    返回 None 表示认不出来（不猜）。仓储模块在调用方一侧通常以 `xxx_repo`
+    为别名导入，所以这里按「别名去 _repo 后缀 == 模块名」匹配。
+    """
+    f = call_node.func
+    if not isinstance(f, ast.Attribute):
+        return None
+    if not isinstance(f.value, ast.Name):
+        return None
+    alias = f.value.id
+    mod = alias[:-5] if alias.endswith("_repo") else alias
+    return f"{mod}.{f.attr}"
+
+
+def _multi_write_without_tx(tree, repo_writes=frozenset()):
+    """返回 [(函数名, 行号, 写语句数)]：同一函数里 ≥2 次写库但没开事务。
+
+    **写库** 有两种形态，两种都要认：
+    1. 直接的字面量 SQL 传给 `execute`（仓储层内部就是这个样子）；
+    2. 调用仓储里已知会写库的函数（路由层搬走 SQL 之后就只剩这一种）。
+
+    只认第 1 种会让 A6 在「SQL 下沉到仓储」这一步之后静默失效——
+    路由里那句 `db.execute("DELETE FROM classes ...")` 变成了
+    `classes_repo.remove_all_members(cid)`，判据数不到，违规凭空消失。
+    """
     out = []
     for n in ast.walk(tree):
         if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -282,11 +408,11 @@ def _multi_write_without_tx(tree):
             if name in _TX_NAMES:
                 has_tx = True
             elif name in ("execute", "executemany") and c.args:
-                arg0 = c.args[0]
-                if (isinstance(arg0, ast.Constant)
-                        and isinstance(arg0.value, str)
-                        and _WRITE_SQL_RE.search(arg0.value)):
+                text = _sql_literal_text(c.args[0])
+                if text and _WRITE_SQL_RE.search(text):
                     writes += 1
+            elif _callee_name(c) in repo_writes:
+                writes += 1
         if writes >= 2 and not has_tx:
             out.append((n.name, n.lineno, writes))
     return out
@@ -301,9 +427,10 @@ def test_multi_table_writes_are_atomic():
     不一致状态（用户删了、会话还在 → 幽灵登录态）。
     """
     files = [rel for d in _WRITE_PATH_DIRS for rel in _py_files(d)]
+    repo_writes = _repo_write_functions()
     bad = []
     for rel in files:
-        for fn, ln, writes in _multi_write_without_tx(_tree(rel)):
+        for fn, ln, writes in _multi_write_without_tx(_tree(rel), repo_writes):
             bad.append(f"{rel}:{ln} {fn}() 有 {writes} 次写库但未开事务")
     assert not bad, "以下多表写需要包进 db.transaction()：" + "；".join(bad)
 

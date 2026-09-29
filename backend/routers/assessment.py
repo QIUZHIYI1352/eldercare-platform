@@ -5,7 +5,10 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 
 from backend import auth
-from backend import database as db
+from backend.repositories import actions as actions_repo
+from backend.repositories import motion_capture_records as records_repo
+from backend.repositories import processes as processes_repo
+from backend.repositories import tasks as tasks_repo
 from backend.roles import TEACHER_ROLES
 from backend.vision.assessment import build_assessment
 from backend.vision.monitor_session import manager
@@ -16,11 +19,8 @@ router = APIRouter(prefix="/api/assessment", tags=["assessment"])
 
 
 def _load_actions():
-    rows = db.query("SELECT * FROM actions ORDER BY created_at")
-    for a in rows:
-        a["conditions"] = db.json_load(a.get("conditions"))
-        a["template_data"] = db.json_load(a.get("template_data"), {})
-    return rows
+    # 数据访问已下沉到仓储层（原先这段取数+decode 在 5 个文件里各写一遍）
+    return actions_repo.list_all()
 
 
 def _actions_map_for(actions):
@@ -34,25 +34,20 @@ def start_session(payload: dict, user=Depends(current_user)):
     task_id = payload.get("task_id") or ""
     if task_id:
         # 任务模式：服务端校验归属并解析流程，忽略客户端 process_id
-        task = db.query_one("SELECT * FROM tasks WHERE id = ?", (task_id,))
-        if not task or task.get("status") != "published":
+        if not tasks_repo.is_available(task_id):
             raise HTTPException(status_code=400, detail="任务不存在或未发布")
+        task = tasks_repo.get(task_id)
         if user["role"] not in STUDENT_ROLES:
             raise HTTPException(status_code=403, detail="仅学员可执行任务")
-        member = db.query_one(
-            "SELECT 1 AS x FROM class_members WHERE class_id=? AND user_id=?",
-            (task["class_id"], user["id"]))
-        if not member:
+        if not tasks_repo.is_member(task["class_id"], user["id"]):
             raise HTTPException(status_code=403, detail="你不在该任务班级中")
-        process = db.query_one("SELECT * FROM processes WHERE id = ?",
-                               (task["process_id"],))
+        process = processes_repo.get(task["process_id"])
         if not process:
             raise HTTPException(status_code=400, detail="任务绑定的流程不存在")
     else:
-        process = db.query_one("SELECT * FROM processes WHERE id = ?", (process_id,))
+        process = processes_repo.get(process_id)
         if not process:
             raise HTTPException(status_code=400, detail="请选择有效的护理流程")
-    process["steps"] = db.json_load(process.get("steps"))
     actions = _load_actions()
     try:
         sid = manager.start(source, process, actions, user["id"], task_id, assess=True)
@@ -77,39 +72,21 @@ def stop_session(sid: str, user=Depends(current_user)):
 
 @router.get("/records")
 def list_records(user=Depends(current_user)):
-    if user["role"] in TEACHER_ROLES:
-        where = ""
-    else:
-        where = "WHERE c.user_id = ?"
-    rows = db.query(
-        "SELECT c.id, c.user_id, u.name AS user_name, c.process_id, "
-        "p.name AS process_name, c.score, c.status, c.started_at, c.ended_at, "
-        "c.segments FROM motion_capture_records c "
-        "LEFT JOIN users u ON c.user_id = u.id "
-        "LEFT JOIN processes p ON c.process_id = p.id " + where +
-        " ORDER BY c.started_at DESC LIMIT 200",
-        (user["id"],) if where else (),
-    )
+    # 教师看全部（user_id=None），其余只看自己的。
+    viewer = None if user["role"] in TEACHER_ROLES else user["id"]
+    rows = records_repo.list_recent(viewer)
     for r in rows:
-        segs = db.json_load(r.pop("segments"))
-        r["steps_total"] = len(segs)
-        r["order_errors"] = sum(1 for s in segs if s.get("result") == "order_error")
-        r["missed"] = sum(1 for s in segs if s.get("result") == "missed")
         r["user_name"] = auth.mask_info(r.get("user_name") or "")
     return {"items": rows}
 
 
 @router.get("/records/{rid}")
 def get_record(rid: str, user=Depends(current_user)):
-    row = db.query_one(
-        "SELECT c.*, p.name AS process_name FROM motion_capture_records c "
-        "LEFT JOIN processes p ON c.process_id = p.id WHERE c.id = ?", (rid,))
+    row = records_repo.get_detail(rid)
     if not row:
         raise HTTPException(status_code=404, detail="记录不存在")
     if user["role"] not in TEACHER_ROLES and row["user_id"] != user["id"]:
         raise HTTPException(status_code=403, detail="无权查看该记录")
-    row["steps"] = db.json_load(row.get("steps"))
-    row["segments"] = db.json_load(row.get("segments"))
     row.pop("frames", None)
     if user["role"] not in TEACHER_ROLES:
         row.pop("user_id", None)
@@ -129,16 +106,16 @@ def _nearest_index(ts_list, target):
 
 @router.put("/records/{rid}/segments")
 def update_segments(rid: str, payload: dict, user=Depends(current_user)):
-    row = db.query_one("SELECT * FROM motion_capture_records WHERE id = ?", (rid,))
+    row = records_repo.get(rid)
     if not row:
         raise HTTPException(status_code=404, detail="记录不存在")
     if user["role"] not in TEACHER_ROLES and row["user_id"] != user["id"]:
         raise HTTPException(status_code=403, detail="无权修改该记录")
 
-    frames = db.json_load(row.get("frames"), {})
+    frames = row["frames"]
     ts = frames.get("ts") or []
-    steps = db.json_load(row.get("steps"))
-    segments = db.json_load(row.get("segments"))
+    steps = row["steps"]
+    segments = row["segments"]
     by_order = {s["order"]: s for s in segments}
     changes = {int(c["order"]): c for c in payload.get("segments") or []}
     if not ts:
@@ -164,12 +141,7 @@ def update_segments(rid: str, payload: dict, user=Depends(current_user)):
         key=lambda e: (e["start_idx"], e["end_idx"]),
     )
     _, new_segments, score = build_assessment(steps, actions, events, frames)
-    db.execute("UPDATE motion_capture_records SET segments=?, score=? WHERE id=?",
-               (db.json_dump(new_segments), score, rid))
-    out = db.query_one(
-        "SELECT c.*, p.name AS process_name FROM motion_capture_records c "
-        "LEFT JOIN processes p ON c.process_id = p.id WHERE c.id = ?", (rid,))
-    out["steps"] = db.json_load(out.get("steps"))
-    out["segments"] = db.json_load(out.get("segments"))
+    records_repo.update_result(rid, segments=new_segments, score=score)
+    out = records_repo.get_detail(rid)
     out.pop("frames", None)
     return out

@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from backend import auth
 from backend import database as db
 from backend import qr
+from backend.repositories import devices as devices_repo
 from backend.vision import phone_cam as phone_cam_svc
 from .auth_router import current_user
 from .tasks import TEACHER_ROLES
@@ -41,20 +42,14 @@ def _ensure_device(feed_url):
 
     地址是稳定的（固定端口 + 回环），所以重启服务不会每次都多出一条设备，
     否则设备列表很快就会被"手机摄像头"刷屏。
+
+    登记成 offline 而不是 online：这一刻服务刚起，手机还没连上来。
+    写 online 等于开局就说谎，而真实状态由 live_device_status() 实时覆盖。
     """
-    row = db.query_one("SELECT * FROM devices WHERE url = ?", (feed_url,))
-    if row:
-        return row["id"]
-    did = db.gen_id("dev")
-    # 登记成 offline 而不是 online：这一刻服务刚起，手机还没连上来。
-    # 写 online 等于开局就说谎，而真实状态由 live_device_status() 实时覆盖。
-    db.execute(
-        "INSERT INTO devices (id, name, type, url, location, status, privacy_mask,"
-        " created_at) VALUES (?,?,?,?,?,?,?,?)",
-        (did, DEVICE_NAME, DEVICE_TYPE, feed_url, DEVICE_LOCATION,
-         "offline", 1, db.now()),
+    return devices_repo.ensure_device(
+        lambda: db.gen_id("dev"), url=feed_url, name=DEVICE_NAME,
+        type_=DEVICE_TYPE, location=DEVICE_LOCATION, created_at=db.now(),
     )
-    return did
 
 
 @router.post("/start")

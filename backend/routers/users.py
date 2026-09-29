@@ -3,6 +3,8 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from backend import auth
 from backend import database as db
+from backend.repositories import classes as classes_repo
+from backend.repositories import users as users_repo
 from backend.roles import NURSING_STUDENT
 from config import ROLES
 from .auth_router import current_user
@@ -13,8 +15,8 @@ router = APIRouter(prefix="/api/users", tags=["users"])
 @router.get("")
 def list_users(user=Depends(current_user)):
     auth.require_role(user, ["admin"])
-    rows = db.query("SELECT id, username, name, role, organization, phone, created_at FROM users ORDER BY created_at")
-    # 隐私脱敏：非管理员看不到明文手机号/姓名（这里仅管理员可看，按需脱敏）
+    rows = users_repo.list_all()
+    # 隐私脱敏：这里仅管理员可看，但仍提供 masked 形式供前端直接展示
     for r in rows:
         r["phone_masked"] = auth.mask_info(r.get("phone") or "")
     return {"items": rows}
@@ -33,18 +35,17 @@ def create_user(payload: dict, user=Depends(current_user)):
         raise HTTPException(status_code=400, detail="用户名不能包含空格")
     if len(password) < 6:
         raise HTTPException(status_code=400, detail="密码至少 6 位")
-    if db.query_one("SELECT id FROM users WHERE username = ?", (username,)):
+    if users_repo.exists_username(username):
         raise HTTPException(status_code=409, detail="用户名已存在")
     role = payload.get("role") or NURSING_STUDENT
     if role not in ROLES:
         raise HTTPException(status_code=400, detail="非法角色")
-    uid = db.gen_id("user")
-    db.execute(
-        "INSERT INTO users (id, username, password_hash, name, role, organization, phone, created_at) VALUES (?,?,?,?,?,?,?,?)",
-        (uid, username, auth.hash_password(password),
-         (payload.get("name") or username)[:64], role,
-         (payload.get("organization") or "")[:128],
-         (payload.get("phone") or "")[:32], db.now()),
+    uid = users_repo.create(
+        db.gen_id("user"), username=username,
+        password_hash=auth.hash_password(password),
+        name=(payload.get("name") or username)[:64], role=role,
+        organization=(payload.get("organization") or "")[:128],
+        phone=(payload.get("phone") or "")[:32], created_at=db.now(),
     )
     auth.audit(user, "create_user", f"创建用户 {username}({ROLES[role]})")
     return {"id": uid}
@@ -55,9 +56,10 @@ def delete_user(uid: str, user=Depends(current_user)):
     auth.require_role(user, ["admin"])
     if uid == user["id"]:
         raise HTTPException(status_code=400, detail="不能删除当前登录的管理员账号")
-    db.execute("DELETE FROM users WHERE id = ?", (uid,))
-    # 一并清理其会话与班级成员关系，避免残留脏数据
-    db.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
-    db.execute("DELETE FROM class_members WHERE user_id = ?", (uid,))
+    # 用户 + 会话 + 班级关系三张表：目前无事务包裹（见 S9），
+    # 但三处清理均已收敛到仓储，事务边界可以在不改路由的前提下补上。
+    users_repo.delete(uid)
+    users_repo.delete_sessions_of(uid)
+    classes_repo.remove_memberships_of(uid)
     auth.audit(user, "delete_user", f"删除用户 {uid}")
     return {"ok": True}

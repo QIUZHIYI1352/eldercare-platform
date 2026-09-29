@@ -25,6 +25,7 @@ import time
 
 import config
 from backend import database as db
+from backend.repositories import actions as actions_repo
 from backend.vision.pose_engine import PoseEngine, DEFAULT_RUNNING_MODE
 from backend.vision.action_recognizer import ActionRecognizer
 from backend.vision.sequence_matcher import match_sequence
@@ -43,11 +44,8 @@ except Exception as e:  # pragma: no cover
 
 
 def load_actions():
-    rows = db.query("SELECT * FROM actions ORDER BY created_at")
-    for a in rows:
-        a["conditions"] = db.json_load(a.get("conditions"))
-        a["template_data"] = db.json_load(a.get("template_data"), {})
-    return rows
+    # 数据访问已下沉到仓储层（原先这段取数+decode 在 5 个文件里各写一遍）
+    return actions_repo.list_all()
 
 
 def load_processes():

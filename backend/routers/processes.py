@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from backend import auth
 from backend import database as db
+from backend.repositories import processes as processes_repo
 from .auth_router import current_user
 from .tasks import TEACHER_ROLES
 
@@ -17,19 +18,14 @@ def _require_manager(user):
 
 @router.get("")
 def list_processes(user=Depends(current_user)):
-    rows = db.query("SELECT * FROM processes ORDER BY created_at DESC")
-    for r in rows:
-        r["steps"] = db.json_load(r.get("steps"))
-        r["steps_count"] = len(r["steps"])
-    return {"items": rows}
+    return {"items": processes_repo.list_with_step_count(newest_first=True)}
 
 
 @router.get("/{pid}")
 def get_process(pid: str, user=Depends(current_user)):
-    row = db.query_one("SELECT * FROM processes WHERE id = ?", (pid,))
+    row = processes_repo.get(pid)
     if not row:
         raise HTTPException(status_code=404, detail="流程不存在")
-    row["steps"] = db.json_load(row.get("steps"))
     return row
 
 
@@ -39,11 +35,12 @@ def create_process(payload: dict, user=Depends(current_user)):
     name = (payload.get("name") or "").strip()
     if not name:
         raise HTTPException(status_code=400, detail="流程名称必填")
-    pid = db.gen_id("proc")
-    db.execute(
-        "INSERT INTO processes (id, name, category, description, steps, created_by, created_at) VALUES (?,?,?,?,?,?,?)",
-        (pid, name, payload.get("category") or "基础护理", payload.get("description") or "",
-         db.json_dump(payload.get("steps") or []), user["id"], db.now()),
+    pid = processes_repo.create(
+        db.gen_id("proc"), name=name,
+        category=payload.get("category") or "基础护理",
+        description=payload.get("description") or "",
+        steps=payload.get("steps") or [],
+        created_by=user["id"], created_at=db.now(),
     )
     auth.audit(user, "create_process", f"创建护理流程 {name}")
     return {"id": pid}
@@ -52,14 +49,17 @@ def create_process(payload: dict, user=Depends(current_user)):
 @router.put("/{pid}")
 def update_process(pid: str, payload: dict, user=Depends(current_user)):
     _require_manager(user)
-    row = db.query_one("SELECT * FROM processes WHERE id = ?", (pid,))
+    row = processes_repo.get(pid)
     if not row:
         raise HTTPException(status_code=404, detail="流程不存在")
-    db.execute(
-        "UPDATE processes SET name=?, category=?, description=?, steps=? WHERE id=?",
-        (payload.get("name") or row["name"], payload.get("category") or row["category"],
-         payload.get("description") or row["description"],
-         db.json_dump(payload.get("steps", db.json_load(row["steps"]))), pid),
+    processes_repo.update(
+        pid,
+        name=payload.get("name") or row["name"],
+        category=payload.get("category") or row["category"],
+        description=payload.get("description") or row["description"],
+        # 回填用的是**已解码**的 row["steps"]（仓储层保证），
+        # 不是原始 JSON 字符串——否则「不传 steps 时」会把字符串再 dump 一遍。
+        steps=payload.get("steps", row["steps"]),
     )
     auth.audit(user, "update_process", f"更新护理流程 {row['name']}")
     return {"ok": True}
@@ -68,6 +68,6 @@ def update_process(pid: str, payload: dict, user=Depends(current_user)):
 @router.delete("/{pid}")
 def delete_process(pid: str, user=Depends(current_user)):
     _require_manager(user)
-    db.execute("DELETE FROM processes WHERE id = ?", (pid,))
+    processes_repo.delete(pid)
     auth.audit(user, "delete_process", f"删除护理流程 {pid}")
     return {"ok": True}

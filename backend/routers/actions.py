@@ -8,10 +8,17 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from backend import auth
 from backend import database as db
+from backend.repositories import actions as actions_repo
 from .auth_router import current_user
 from .tasks import TEACHER_ROLES
 
 router = APIRouter(prefix="/api/actions", tags=["actions"])
+
+# id / 时间戳的生成器。保留 db 依赖只为这两个纯函数——
+# 它们不是「数据访问」，放仓储层反而会把生成逻辑藏起来
+# （测试与 seed 都要用同一套 id 形状）。
+db_gen_id = db.gen_id
+db_now = db.now
 
 
 def _require_manager(user):
@@ -52,19 +59,10 @@ _TEMPLATE_TYPES = {"rule", "sequence"}
 def _summarize(row):
     """把 template_data 摘要化，避免列表接口返回过大的向量数据。
 
-    只保留帧数与阈值等标量摘要；序列模板的完整 vectors 仅在
-    单条详情接口（GET /api/actions/{aid}）返回，防止列表响应体积失控。
+    已下沉到仓储层（backend.repositories.actions._summarize），
+    保留这个别名只为兼容既有引用与测试。
     """
-    td = db.json_load(row.get("template_data"), {})
-    if isinstance(td, dict):
-        row["template_frames"] = len(td.get("vectors") or [])
-        row["template_threshold"] = td.get("threshold", 8.0)
-    else:
-        row["template_frames"] = 0
-        row["template_threshold"] = 8.0
-    # 列表不返回完整模板数据（可能含上千帧 × 16 维向量）
-    row.pop("template_data", None)
-    return row
+    return actions_repo._summarize(row)
 
 
 def _validate(payload):
@@ -98,23 +96,15 @@ def list_fields(user=Depends(current_user)):
 
 @router.get("/{aid}")
 def get_action(aid: str, user=Depends(current_user)):
-    row = db.query_one("SELECT * FROM actions WHERE id = ?", (aid,))
+    row = actions_repo.get(aid)
     if not row:
         raise HTTPException(status_code=404, detail="动作不存在")
-    row["conditions"] = db.json_load(row.get("conditions"))
-    row["template_data"] = db.json_load(row.get("template_data"), {})
     return row
 
 
 @router.get("")
 def list_actions(user=Depends(current_user)):
-    rows = db.query("SELECT id, name, category, description, conditions, duration, "
-                    "sample_ref, template_type, template_data, created_by, created_at "
-                    "FROM actions ORDER BY created_at DESC")
-    for r in rows:
-        r["conditions"] = db.json_load(r.get("conditions"))
-        _summarize(r)
-    return {"items": rows}
+    return {"items": actions_repo.list_all(summary=True, newest_first=True)}
 
 
 @router.post("")
@@ -124,13 +114,15 @@ def create_action(payload: dict, user=Depends(current_user)):
     if not name:
         raise HTTPException(status_code=400, detail="动作名称必填")
     ttype, conditions, template_data = _validate(payload)
-    aid = db.gen_id("act")
-    db.execute(
-        "INSERT INTO actions (id, name, category, description, conditions, duration, sample_ref, template_type, template_data, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        (aid, name, payload.get("category") or "通用", payload.get("description") or "",
-         db.json_dump(conditions), float(payload.get("duration") or 1.0),
-         payload.get("sample_ref") or "", ttype, db.json_dump(template_data),
-         user["id"], db.now()),
+    aid = actions_repo.create(
+        db_gen_id("act"), name=name,
+        category=payload.get("category") or "通用",
+        description=payload.get("description") or "",
+        conditions=conditions,
+        duration=payload.get("duration") or 1.0,
+        sample_ref=payload.get("sample_ref") or "",
+        template_type=ttype, template_data=template_data,
+        created_by=user["id"], created_at=db_now(),
     )
     auth.audit(user, "create_action", f"新增识别动作 {name}({ttype})")
     return {"id": aid}
@@ -139,18 +131,19 @@ def create_action(payload: dict, user=Depends(current_user)):
 @router.put("/{aid}")
 def update_action(aid: str, payload: dict, user=Depends(current_user)):
     _require_manager(user)
-    row = db.query_one("SELECT * FROM actions WHERE id = ?", (aid,))
+    row = actions_repo.get(aid)
     if not row:
         raise HTTPException(status_code=404, detail="动作不存在")
     ttype, conditions, template_data = _validate(payload)
-    db.execute(
-        "UPDATE actions SET name=?, category=?, description=?, conditions=?, duration=?, sample_ref=?, template_type=?, template_data=? WHERE id=?",
-        (payload.get("name") or row["name"], payload.get("category") or row["category"],
-         payload.get("description") or row["description"],
-         db.json_dump(conditions),
-         float(payload.get("duration", row["duration"])),
-         payload.get("sample_ref") or row["sample_ref"],
-         ttype, db.json_dump(template_data), aid),
+    actions_repo.update(
+        aid,
+        name=payload.get("name") or row["name"],
+        category=payload.get("category") or row["category"],
+        description=payload.get("description") or row["description"],
+        conditions=conditions,
+        duration=payload.get("duration", row["duration"]),
+        sample_ref=payload.get("sample_ref") or row["sample_ref"],
+        template_type=ttype, template_data=template_data,
     )
     auth.audit(user, "update_action", f"更新识别动作 {row['name']}")
     return {"ok": True}
@@ -159,6 +152,6 @@ def update_action(aid: str, payload: dict, user=Depends(current_user)):
 @router.delete("/{aid}")
 def delete_action(aid: str, user=Depends(current_user)):
     _require_manager(user)
-    db.execute("DELETE FROM actions WHERE id = ?", (aid,))
+    actions_repo.delete(aid)
     auth.audit(user, "delete_action", f"删除识别动作 {aid}")
     return {"ok": True}

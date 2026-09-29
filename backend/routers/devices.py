@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from backend import auth
 from backend import database as db
+from backend.repositories import devices as devices_repo
 from .auth_router import current_user
 from .tasks import TEACHER_ROLES
 
@@ -17,7 +18,7 @@ def _require_manager(user):
 
 @router.get("")
 def list_devices(user=Depends(current_user)):
-    rows = db.query("SELECT * FROM devices ORDER BY created_at DESC")
+    rows = devices_repo.list_all()
     # 手机摄像头那一条的 status 列是静态的：手机关掉页面、锁屏或走出 WiFi
     # 时数据库并不知道，列表上会一直挂着「在线」。这里用实时状态覆盖它。
     from backend.vision.phone_cam import live_device_status
@@ -34,12 +35,10 @@ def create_device(payload: dict, user=Depends(current_user)):
     name = (payload.get("name") or "").strip()
     if not name:
         raise HTTPException(status_code=400, detail="设备名称必填")
-    did = db.gen_id("dev")
-    db.execute(
-        "INSERT INTO devices (id, name, type, url, location, status, privacy_mask, created_at) VALUES (?,?,?,?,?,?,?,?)",
-        (did, name, payload.get("type") or "USB摄像头", payload.get("url") or "0",
-         payload.get("location") or "", "offline", 1 if payload.get("privacy_mask", True) else 0,
-         db.now()),
+    did = devices_repo.create(
+        db.gen_id("dev"), name=name, type_=payload.get("type") or "USB摄像头",
+        url=payload.get("url") or "0", location=payload.get("location") or "",
+        privacy_mask=payload.get("privacy_mask", True), created_at=db.now(),
     )
     auth.audit(user, "create_device", f"添加监控设备 {name}")
     return {"id": did}
@@ -48,14 +47,16 @@ def create_device(payload: dict, user=Depends(current_user)):
 @router.put("/{did}")
 def update_device(did: str, payload: dict, user=Depends(current_user)):
     _require_manager(user)
-    row = db.query_one("SELECT * FROM devices WHERE id = ?", (did,))
+    row = devices_repo.get(did)
     if not row:
         raise HTTPException(status_code=404, detail="设备不存在")
-    db.execute(
-        "UPDATE devices SET name=?, type=?, url=?, location=?, privacy_mask=? WHERE id=?",
-        (payload.get("name") or row["name"], payload.get("type") or row["type"],
-         payload.get("url") or row["url"], payload.get("location") or row["location"],
-         1 if payload.get("privacy_mask", row["privacy_mask"]) else 0, did),
+    devices_repo.update(
+        did,
+        name=payload.get("name") or row["name"],
+        type_=payload.get("type") or row["type"],
+        url=payload.get("url") or row["url"],
+        location=payload.get("location") or row["location"],
+        privacy_mask=payload.get("privacy_mask", row["privacy_mask"]),
     )
     auth.audit(user, "update_device", f"更新监控设备 {row['name']}")
     return {"ok": True}
@@ -64,6 +65,6 @@ def update_device(did: str, payload: dict, user=Depends(current_user)):
 @router.delete("/{did}")
 def delete_device(did: str, user=Depends(current_user)):
     _require_manager(user)
-    db.execute("DELETE FROM devices WHERE id = ?", (did,))
+    devices_repo.delete(did)
     auth.audit(user, "delete_device", f"删除监控设备 {did}")
     return {"ok": True}
