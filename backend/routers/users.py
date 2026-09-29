@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from backend import auth
 from backend import database as db
+from backend.roles import NURSING_STUDENT
 from config import ROLES
 from .auth_router import current_user
 
@@ -34,7 +35,7 @@ def create_user(payload: dict, user=Depends(current_user)):
         raise HTTPException(status_code=400, detail="密码至少 6 位")
     if db.query_one("SELECT id FROM users WHERE username = ?", (username,)):
         raise HTTPException(status_code=409, detail="用户名已存在")
-    role = payload.get("role") or "nursing_student"
+    role = payload.get("role") or NURSING_STUDENT
     if role not in ROLES:
         raise HTTPException(status_code=400, detail="非法角色")
     uid = db.gen_id("user")

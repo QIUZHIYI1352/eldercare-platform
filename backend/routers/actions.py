@@ -39,6 +39,11 @@ JOINT_FIELDS = [
     {"key": "hands_distance", "label": "双手距离(肩宽比)", "note": "<0.6=双手靠近"},
     {"key": "body_height", "label": "身体高度(肩宽比)", "note": "蹲下时变小"},
     {"key": "hip_center_height", "label": "髋部高度(肩宽比)", "note": "站高坐低"},
+    # head_height 曾经漏在这里：pose_engine 在算它、FEATURE_ORDER 在用它，
+    # 但本表没有它 → 用户无法对「头相对肩高」写规则（条件里的 joint 校验会拒掉）。
+    # 这是「同一份特征集被手工维护在多处」导致的真实功能缺口，已由
+    # tests/test_architecture.py::test_rule_authorable_joints_match_feature_vector 钉住。
+    {"key": "head_height", "label": "头相对肩高", "note": "负=头高于肩；低头/深弯腰时变大"},
 ]
 
 _TEMPLATE_TYPES = {"rule", "sequence"}

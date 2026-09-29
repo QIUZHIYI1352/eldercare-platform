@@ -3,12 +3,12 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from backend import auth
 from backend import database as db
+# 角色集合的唯一来源是 backend.roles。这里继续导出同名常量，
+# 以兼容既有 `from .tasks import TEACHER_ROLES` 的调用方，不再在本文件定义。
+from backend.roles import STUDENT_ROLES, TEACHER_ROLES
 from .auth_router import current_user
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
-
-TEACHER_ROLES = {"admin", "elderly_service_teacher"}
-STUDENT_ROLES = {"nursing_student", "long_term_caregiver", "elderly_caregiver"}
 
 
 def can_manage(user, owner_id):

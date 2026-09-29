@@ -1,18 +1,18 @@
 """动作对比：采集会话 + 报告（总分、每步得分、遗漏/顺序错误）"""
 import bisect
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 
 from backend import auth
 from backend import database as db
+from backend.roles import TEACHER_ROLES
 from backend.vision.assessment import build_assessment
 from backend.vision.monitor_session import manager
 from .auth_router import current_user
 from .tasks import STUDENT_ROLES
 
 router = APIRouter(prefix="/api/assessment", tags=["assessment"])
-
-TEACHER_ROLES = {"admin", "elderly_service_teacher"}
 
 
 def _load_actions():
@@ -56,8 +56,10 @@ def start_session(payload: dict, user=Depends(current_user)):
     actions = _load_actions()
     try:
         sid = manager.start(source, process, actions, user["id"], task_id, assess=True)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"动作对比启动失败: {e}")
+    except Exception:
+        # 不回传异常原文，避免泄露内部细节；细节进日志。
+        logging.getLogger(__name__).exception("启动动作对比失败")
+        raise HTTPException(status_code=500, detail="动作对比启动失败，请查看服务端日志")
     auth.audit(user, "start_assessment", f"动作对比 流程={process['name']} 源={source}")
     return {"session_id": sid, "process_id": process["id"],
             "process_name": process["name"]}

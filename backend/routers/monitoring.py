@@ -1,9 +1,12 @@
 """监控记录 + 实时动作识别状态接口"""
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
 from backend import auth
 from backend import database as db
+from backend.roles import VIEW_ALL_SESSIONS_ROLES
 from backend.vision.monitor_session import manager
 from .auth_router import current_user
 
@@ -72,19 +75,51 @@ def start_session(payload: dict, user=Depends(current_user)):
         a["template_data"] = db.json_load(a.get("template_data"), {})
     try:
         sid = manager.start(source, process, actions, user["id"])
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"监控启动失败: {e}")
+    except Exception:
+        # 不回传异常原文：那会泄露路径、设备地址等内部细节。细节进日志。
+        logging.getLogger(__name__).exception("启动实时监控失败")
+        raise HTTPException(status_code=500, detail="监控启动失败，请查看服务端日志")
     auth.audit(user, "start_monitor", f"启动实时监控 流程={process['name']} 源={source}")
     return {"session_id": sid}
 
 
 @router.get("/sessions")
 def list_sessions(user=Depends(current_user)):
-    return {"items": manager.list_sessions()}
+    """列出可访问的会话 id。
+
+    非教师/管理员只看到自己发起的：此前它返回**全部** session id，
+    等于把「谁都能拿到 id」这个前提送给调用方，上面两道归属校验也就形同虚设。
+    """
+    can_view_all = user["role"] in VIEW_ALL_SESSIONS_ROLES
+    items = []
+    for sid in manager.list_sessions():
+        sess = manager.get(sid)
+        if sess is None:
+            continue
+        if can_view_all or sess.user_id == user["id"]:
+            items.append(sid)
+    return {"items": items}
 
 
-# 可查看任意画面的角色（教师/管理员用于教学看板）
-_VIEW_ALL_ROLES = {"admin", "elderly_service_teacher"}
+def _check_session_access(sess, user):
+    """会话归属校验：非教师/管理员只能访问自己发起的会话。
+
+    原先只有画面接口做了这个校验，`/state` 与 `DELETE` 只校验「已登录」——
+    于是任一登录用户都能读到他人会话状态、甚至终止他人的监考会话；
+    再配合 GET /sessions 返回全部 session id，越权链路是完全闭合的。
+    这里把三处收敛到同一个判定上。
+    """
+    if user["role"] not in VIEW_ALL_SESSIONS_ROLES and sess.user_id != user["id"]:
+        raise HTTPException(status_code=403, detail="无权访问该会话")
+
+
+def _own_session(sid: str, user):
+    """按归属取出会话（供用 Depends(current_user) 的接口使用）。"""
+    sess = manager.get(sid)
+    if sess is None:
+        raise HTTPException(status_code=404, detail="会话不存在或已结束")
+    _check_session_access(sess, user)
+    return sess
 
 
 def _authorized_session(sid: str, token: str = ""):
@@ -96,12 +131,7 @@ def _authorized_session(sid: str, token: str = ""):
     user = auth.get_user_by_token(token) if token else None
     if not user:
         raise HTTPException(status_code=401, detail="未授权：请提供有效的会话令牌")
-    sess = manager.get(sid)
-    if sess is None:
-        raise HTTPException(status_code=404, detail="会话不存在或已结束")
-    if user["role"] not in _VIEW_ALL_ROLES and sess.user_id != user["id"]:
-        raise HTTPException(status_code=403, detail="无权查看该会话画面")
-    return sess
+    return _own_session(sid, user)
 
 
 @router.get("/sessions/{sid}/stream")
@@ -132,13 +162,11 @@ def session_frame(sid: str, token: str = ""):
 
 @router.get("/sessions/{sid}/state")
 def session_state(sid: str, user=Depends(current_user)):
-    sess = manager.get(sid)
-    if sess is None:
-        raise HTTPException(status_code=404, detail="会话不存在或已结束")
-    return sess.get_state()
+    return _own_session(sid, user).get_state()
 
 
 @router.delete("/sessions/{sid}")
 def stop_session(sid: str, user=Depends(current_user)):
+    _own_session(sid, user)
     manager.stop(sid)
     return {"ok": True}

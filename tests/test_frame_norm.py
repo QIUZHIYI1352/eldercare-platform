@@ -7,6 +7,7 @@
 顺带把 record_template.py 里记录的实测事实也复现出来当护栏：
 16:9 → 竖屏 9:16 时躯干角 6.8°→20.7°（同一物理姿态），补边后必须回到 6.8°。
 """
+import logging
 import math
 
 import numpy as np
@@ -180,8 +181,9 @@ def test_padded_image_yields_same_angle_as_native_aspect():
 
 # --------------------------------------------------------------- 方案决策
 
-def test_majority_aspect_wins_and_minority_is_skipped(capsys):
+def test_majority_aspect_wins_and_minority_is_skipped(caplog):
     """模板票数优先：3 条 16:9 + 1 条 4:3 → 目标 16:9，4:3 那条跳过并说明原因。"""
+    caplog.set_level(logging.INFO)
     tpls = [("翻身A", A_169), ("拍背B", A_169), ("转移C", A_169), ("旧动作D", A_43)]
     plan = plan_for("2d", (1280, 720), tpls)
     assert plan.target_aspect == pytest.approx(A_169, rel=1e-6)
@@ -189,10 +191,12 @@ def test_majority_aspect_wins_and_minority_is_skipped(capsys):
     assert [n for n, _a, _r in plan.skipped] == ["旧动作D"]
     assert plan.skipped[0][2] > 0.3
 
-    # 剔除必须**说出来**：静默剔除等于静默失效
+    # 剔除必须**说出来**：静默剔除等于静默失效。
+    # 断言的是日志记录而不是标准输出——describe() 是库函数，输出副作用已收进 logging，
+    # 测试因此不必依赖 stdout 捕获（这正是 S4 要做的事）。
     from backend.vision.frame_norm import describe
     describe(plan, [("d", "旧动作D", plan.skipped[0][2])])
-    out = capsys.readouterr().out
+    out = caplog.text
     assert "旧动作D" in out and "剔除" in out
     assert "重录" in out, "只说要剔除、不说怎么补救，用户不知道下一步做什么"
 

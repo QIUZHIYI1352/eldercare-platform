@@ -33,12 +33,16 @@
 一眼就能看出归一化是否生效、补了多少。刻意不做"自动裁剪"——
 裁剪会切掉真实画面内容，那才是真的丢信息。
 """
+import logging
+
 import numpy as np
 
 try:
     import cv2
 except Exception:  # pragma: no cover - 环境未装 opencv 时降级
     cv2 = None
+
+logger = logging.getLogger(__name__)
 
 # 低于这个相对差异就不补边：1.92:1 与 1.78:1 这种差 8% 的比例才值得动画面，
 # 差 1~2% 的（例如 1280x720 与 1920x1080 的舍入）补出来的边细得看不见，
@@ -207,17 +211,17 @@ def select(space, frame_size, templates, tol=ASPECT_TOL):
 
 
 def describe(plan, dropped=()):
-    """打印方案与剔除情况。剔除必须说出来——静默失效是最难查的一类问题。"""
+    """记录方案与剔除情况。剔除必须说出来——静默失效是最难查的一类问题。"""
     src = f"{plan.source_aspect:.3f}" if plan.source_aspect else "未知"
-    print(f"  [宽高比] 源比例 {src}：{plan.note}")
+    logger.info("  [宽高比] 源比例 %s：%s", src, plan.note)
     if dropped:
         names = "、".join(f"{n}({r * 100:.0f}%)" for _k, n, r in dropped)
-        print(f"  [模板跳过] 与目标比例 {plan.target_aspect:.3f} 不一致，"
-              f"已剔除：{names}")
-        print("    2d 特征在错配下是系统性偏移（不是噪声），匹配结果不可信；"
-              "请统一录制比例后重录，或改用 3d 特征空间")
+        logger.warning("  [模板跳过] 与目标比例 %.3f 不一致，已剔除：%s",
+                       plan.target_aspect, names)
+        logger.warning("    2d 特征在错配下是系统性偏移（不是噪声），匹配结果不可信；"
+                       "请统一录制比例后重录，或改用 3d 特征空间")
     for line in plan.warns():
-        print(f"  [宽高比告警] {line}")
+        logger.warning("  [宽高比告警] %s", line)
 
 
 def pad_to_aspect(frame, target_aspect):

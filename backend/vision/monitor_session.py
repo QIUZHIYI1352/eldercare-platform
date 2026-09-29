@@ -4,6 +4,7 @@
 画面通过 <img src="/api/monitoring/sessions/{sid}/stream"> 展示，
 识别状态通过轮询 /sessions/{sid}/state 获取。
 """
+import logging
 import threading
 import time
 import uuid
@@ -18,13 +19,15 @@ except Exception:  # pragma: no cover
 
 from backend.vision.video_source import VideoSource
 from backend.vision.pose_engine import PoseEngine, DEFAULT_RUNNING_MODE
-from backend.vision.action_recognizer import ActionRecognizer, unknown_joints
+from backend.vision.action_recognizer import ActionRecognizer
 from backend.vision.sequence_matcher import match_sequence
-from backend.vision.template_matcher import (TemplateMatcher, features_to_vector,
-                                            missing_keys, template_compatible)
+from backend.vision.template_matcher import features_to_vector, missing_keys
 from backend.vision import frame_norm
 from backend.vision import feature_guard as guard_mod
+from backend.vision import matcher_registry
 from backend.vision import obs_guard
+
+logger = logging.getLogger(__name__)
 
 
 def _warn_unknown_joints(rule_actions):
@@ -32,74 +35,27 @@ def _warn_unknown_joints(rule_actions):
 
     这类动作的条件恒为 False，既不报错也不命中——纯静默失效，最难排查。
     宁可启动时刷一行日志，也不要让它无声地什么都不做。
+
+    逻辑已收进 matcher_registry 的 MatchPlan；本函数保留给既有调用方与测试。
     """
-    try:
-        valid = set(PoseEngine.compute_features([(0.5, 0.5, 1.0)] * 33).keys())
-    except Exception:
+    valid = matcher_registry._valid_joint_names()
+    if not valid:
         return
-    bad = []
-    for a in rule_actions:
-        miss = unknown_joints(a.get("conditions"), valid)
-        if miss:
-            bad.append((a.get("name") or a.get("id"), miss))
-    if bad:
-        print("  [规则告警] 以下动作引用了不存在的关节名，条件将恒不成立（不会被识别）：")
-        for name, miss in bad:
-            print(f"    - {name}：{', '.join(miss)}")
-        print(f"    可用关节名：{', '.join(sorted(valid))}")
+    plan = matcher_registry.MatchPlan([], {}, [], None, None, valid)
+    plan.rule_actions = list(rule_actions)
+    for line in plan.warnings():
+        logger.warning("%s", line)
 
 
 def _build_matchers(actions, space, engine_mode=DEFAULT_RUNNING_MODE):
-    """构建匹配器。
+    """构建匹配器，返回 (rule, seq)。
 
-    特征空间或**特征版本**不符的模板会被**跳过**而不是拿去硬匹配——同一空间内
-    特征语义变更后，旧模板存的向量含义已经变了；宁可不报警，也不能用它凑出一个
-    匹配结果（那等于误报）。
-    注意：必须同时比对 space 与 version，只比 space 挡不住语义变更。
-
-    engine_mode 用于额外拒绝「用 IMAGE 模式录的模板」——那种模板可能含失稳向量，
-    会永久拉偏 DTW。详见 template_compatible。
+    决策逻辑已全部收进 `matcher_registry`（此前它与 monitor.py 各有一份实现，
+    并且已经分叉出四处差异）。这里只负责「把提示说出去」。
     """
-    rule, seq, skipped = [], {}, []
-    for a in actions:
-        if a.get("template_type") == "sequence":
-            td = a.get("template_data") or {}
-            vectors = td.get("vectors") or []
-            if len(vectors) < 2:
-                continue
-            ok, why = template_compatible(td, space, engine_mode)
-            if not ok:
-                skipped.append((a.get("name") or a.get("id"), why))
-                continue
-            try:
-                th = float(td.get("threshold") or 0) or None
-                # excluded_dims：模板声明"这个动作不使用哪些维度"（例如脚不在画面里时
-                # 排除踝相关量）。必须在这里就生效，否则那些维度会成为判别维度，
-                # 观测门控就会反过来要求脚必须在画面里 —— 正好把用户要的灵活性取消掉。
-                seq[a["id"]] = TemplateMatcher(
-                    vectors, threshold=th, space=space,
-                    exclude=td.get("excluded_dims") or ())
-            except ValueError as e:
-                skipped.append((a.get("name") or a.get("id"), str(e)))
-        else:
-            rule.append(a)
-    if skipped:
-        print(f"  [模板跳过] 以下序列模板在当前环境下不可用"
-              f"（特征空间 FEATURE_SPACE={space}，推理模式 {engine_mode}）：")
-        for name, why in skipped:
-            print(f"    - {name}（{why}）")
-        # 最常见的两种情况给出**具体动作**，而不是笼统一句"需重新录制"——
-        # 用户刚按 3d 录完模板、平台却仍以 2d 默认启动时，其实不需要重录。
-        if any(w.startswith("模板为 ") and w.endswith("空间") for _n, w in skipped):
-            other = "2d" if space == "3d" else "3d"
-            print(f"    这些模板是用 {other} 空间录的，**不用重录**："
-                  f"用 FEATURE_SPACE={other} 重启即可（或改 config.FEATURE_SPACE）")
-        if any("版本" in w for _n, w in skipped):
-            print("    版本不符说明特征定义已变，这类必须重录。")
-        if any("IMAGE" in w for _n, w in skipped):
-            print("    建议改用 VIDEO 模式重录：IMAGE 模板可能含失稳向量，"
-                  "会永久拉偏 DTW。")
-    return rule, seq
+    plan = matcher_registry.build(actions, space, engine_mode)
+    plan.log()
+    return plan.rule_actions, plan.seq_matchers
 
 
 class MonitorSession:
@@ -118,7 +74,7 @@ class MonitorSession:
             for a in actions if a.get("template_type") != "sequence"
         }
         self.action_map = {a["id"]: a for a in actions}
-        self.space = getattr(config, "FEATURE_SPACE", "2d")
+        self.space = matcher_registry.resolve_space()
         self.rule_actions, self.seq_matchers = _build_matchers(actions, self.space)
         _warn_unknown_joints(self.rule_actions)
         # 观测门控：直接从即将参与匹配的 matcher 上取判别维度，不重读一遍模板数据
@@ -126,10 +82,10 @@ class MonitorSession:
         _names = {a["id"]: (a.get("name") or a["id"]) for a in actions}
         self.obs_gates = obs_guard.build_gates(self.seq_matchers, _names)
         if self.obs_gates:
-            print(f"  [观测门控] 已为 {len(self.obs_gates)} 个序列模板建立"
-                  f"（可见度下限 {obs_guard.VIS_LIMIT}）")
+            logger.info("  [观测门控] 已为 %d 个序列模板建立（可见度下限 %s）",
+                        len(self.obs_gates), obs_guard.VIS_LIMIT)
             for g in self.obs_gates.values():
-                print(f"    - {g.describe()}")
+                logger.info("    - %s", g.describe())
         self.step_actions = [s.get("action_id") for s in process.get("steps", [])]
         self.steps = process.get("steps", [])
         if assess:
@@ -373,9 +329,9 @@ class MonitorSession:
         """
         n = self._guard.gated
         if n == 1 or n % 100 == 0:
-            print(f"  [失稳帧] 第 {n} 帧测量崩坏，已按预测值修复：{why}")
+            logger.warning("  [失稳帧] 第 %d 帧测量崩坏，已按预测值修复：%s", n, why)
             if self._guard.resyncs:
-                print(f"    已重同步 {self._guard.resyncs} 次")
+                logger.warning("    已重同步 %d 次", self._guard.resyncs)
         self._set_state(unstable_frames=n,
                         unstable_note=self._guard.summary(),
                         unstable_first=self._guard.first_bad)
@@ -389,8 +345,8 @@ class MonitorSession:
         self._no_world = getattr(self, "_no_world", 0) + 1
         n = self._no_world
         if n == 1 or n % 300 == 0:
-            print(f"  [三维缺帧] 第 {n} 帧没有世界关键点（pose_world_landmarks），"
-                  f"该帧不参与序列匹配")
+            logger.warning("  [三维缺帧] 第 %d 帧没有世界关键点"
+                           "（pose_world_landmarks），该帧不参与序列匹配", n)
         self._set_state(no_world_frames=n)
 
     def _note_missing(self, miss):
@@ -398,9 +354,10 @@ class MonitorSession:
         key = tuple(miss)
         if getattr(self, "_missing_key", None) != key:
             self._missing_key = key
-            print(f"  [特征缺失] 当前特征空间缺少 {len(miss)} 个字段"
-                  f"（{', '.join(miss[:6])}{'…' if len(miss) > 6 else ''}），"
-                  f"该帧不参与序列匹配")
+            logger.warning("  [特征缺失] 当前特征空间缺少 %d 个字段"
+                           "（%s%s），该帧不参与序列匹配",
+                           len(miss), ", ".join(miss[:6]),
+                           "…" if len(miss) > 6 else "")
         self._set_state(missing_features=list(miss))
 
     def _note_obs(self, aid, low):
@@ -420,8 +377,8 @@ class MonitorSession:
         first = key not in seen
         seen.add(key)
         if first or n % 300 == 0:
-            print(f"  [观测门控] 画面里看不清 {'、'.join(low)}，"
-                  f"「{name}」暂不参与判定（累计 {n} 帧）")
+            logger.info("  [观测门控] 画面里看不清 %s，「%s」暂不参与判定"
+                        "（累计 %d 帧）", "、".join(low), name, n)
         skipped = sorted({(self.action_map.get(k) or {}).get("name") or k
                           for k, _l in seen})
         self._set_state(obs_frames=n, obs_skipped=skipped,

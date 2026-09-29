@@ -6,12 +6,15 @@
 Web 后台等不依赖摄像头的能力不受影响，调用 open() 时再报错，
 避免把整个应用拖垮在 import 阶段。
 """
+import logging
 import time
 
 try:
     import cv2
 except Exception:  # pragma: no cover - 环境未装 opencv 时降级
     cv2 = None
+
+logger = logging.getLogger(__name__)
 
 RTSP_OPEN_TIMEOUT_MS = 5000
 
@@ -73,7 +76,7 @@ class VideoSource:
     def open(self):
         """打开视频源，返回是否成功。"""
         if cv2 is None:
-            print(f"  {MISSING_CV2_MSG}")
+            logger.error("  %s", MISSING_CV2_MSG)
             return False
         self._last_attempt = time.time()
         if self.is_camera:
@@ -111,10 +114,10 @@ class VideoSource:
         # 断流/失败：尝试重连（限频）
         now = time.time()
         if (self.is_rtsp or self.is_http) and (now - self._last_attempt) > self._reconnect_interval:
-            print(f"  视频流中断，尝试重连 {self.source} ...")
+            logger.warning("  视频流中断，尝试重连 %s ...", self.source)
             self.release()
             if self.open():
-                print("  重连成功")
+                logger.info("  重连成功")
                 return self.cap.read()
         return False, None
 

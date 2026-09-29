@@ -17,6 +17,10 @@ from backend.routers import (auth_router, users, processes, actions,
 @asynccontextmanager
 async def lifespan(app):
     """启动时建库建表并写入种子数据（替代已废弃的 on_event）。"""
+    # 视觉层已从 print 改为 logging，这里配置本项目日志的 handler；
+    # 否则关键诊断（模板跳过、失稳帧、观测门控）会被默认的 WARNING 级别吞掉。
+    from backend import logging_setup
+    logging_setup.setup()
     db.init_db()
     from backend import seed
     seed.seed()

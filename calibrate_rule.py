@@ -153,6 +153,9 @@ def print_suggestions(conds, rec, joints):
 
 
 def main():
+    # 视觉层的诊断信息已改用 logging，这里配置 handler 保证命令行可见。
+    from backend import logging_setup
+    logging_setup.setup()
     db.init_db()
     parser = argparse.ArgumentParser()
     parser.add_argument("--action-id", help="要标定的规则型动作 id")

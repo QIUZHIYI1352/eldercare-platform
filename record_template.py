@@ -34,6 +34,9 @@ from backend.vision.video_source import VideoSource, use_video_clock
 
 
 def main():
+    # 视觉层的诊断信息已改用 logging，这里配置 handler 保证命令行可见。
+    from backend import logging_setup
+    logging_setup.setup()
     db.init_db()
     parser = argparse.ArgumentParser()
     parser.add_argument("--name", required=True, help="动作名称")

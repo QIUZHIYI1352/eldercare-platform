@@ -388,7 +388,7 @@ def test_message_length_limit(client):
 
 # ---------- 监控画面访问控制 ----------
 
-def test_monitor_session_frame_requires_authorization(client):
+def test_monitor_session_frame_requires_authorization(client, no_camera):
     """回归：/frame 原先完全无鉴权，任何人拿到 session id 就能看摄像头画面。"""
     stu = as_student(client, "nurse001")
     other = as_student(client, "caregiver001")
@@ -415,6 +415,47 @@ def test_monitor_session_frame_requires_authorization(client):
         # 不存在的会话
         assert client.get(
             f"/api/monitoring/sessions/sess_nope/frame?token={tok}").status_code == 404
+    finally:
+        client.delete(f"/api/monitoring/sessions/{sid}", headers=stu)
+
+
+def test_monitor_session_state_and_stop_require_ownership(client, no_camera):
+    """回归：/state 与 DELETE 原先只校验「已登录」，不校验会话归属。
+
+    于是任一登录用户都能读到他人会话状态、甚至终止他人的监考会话；
+    再配合 GET /sessions 返回**全部** session id，越权链路是闭合的
+    （列出 id → 读状态 / 终止他人监考）。教师与管理员仍可跨用户查看，
+    因为教学看板需要它。
+    """
+    stu = as_student(client, "nurse001")
+    other = as_student(client, "caregiver001")
+    pid = client.get("/api/processes", headers=stu).json()["items"][0]["id"]
+    r = client.post("/api/monitoring/sessions",
+                    json={"source": "0", "process_id": pid}, headers=stu)
+    assert r.status_code == 200, r.text
+    sid = r.json()["session_id"]
+    try:
+        # 其他学员：状态与停止都必须 403
+        assert client.get(f"/api/monitoring/sessions/{sid}/state",
+                          headers=other).status_code == 403
+        assert client.delete(f"/api/monitoring/sessions/{sid}",
+                             headers=other).status_code == 403
+        # 会话列表不得把别人的会话暴露出去
+        assert sid not in client.get("/api/monitoring/sessions",
+                                     headers=other).json()["items"]
+        # 本人：可读、可停，且刚才那次越权删除没有真的把它停掉
+        assert client.get(f"/api/monitoring/sessions/{sid}/state",
+                          headers=stu).status_code == 200
+        assert sid in client.get("/api/monitoring/sessions",
+                                 headers=stu).json()["items"]
+        # 教师/管理员：可跨用户查看（教学看板）
+        assert client.get(f"/api/monitoring/sessions/{sid}/state",
+                          headers=as_teacher(client)).status_code == 200
+        assert client.get(f"/api/monitoring/sessions/{sid}/state",
+                          headers=as_admin(client)).status_code == 200
+        # 不存在的会话仍然是 404 而不是 403
+        assert client.get("/api/monitoring/sessions/sess_nope/state",
+                          headers=stu).status_code == 404
     finally:
         client.delete(f"/api/monitoring/sessions/{sid}", headers=stu)
 

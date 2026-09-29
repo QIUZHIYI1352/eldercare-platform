@@ -290,6 +290,9 @@ def _report(problems, warns, source, space, aspect=None, size=None):
 
 
 def main():
+    # 视觉层的诊断信息已改用 logging，这里配置 handler 保证命令行可见。
+    from backend import logging_setup
+    logging_setup.setup()
     ap = argparse.ArgumentParser(description="视频源体检（接入前先跑一遍）")
     ap.add_argument("--source", required=True,
                     help="0 / rtsp:// / http:// / 文件路径")

@@ -26,13 +26,13 @@ import time
 import config
 from backend import database as db
 from backend.vision.pose_engine import PoseEngine, DEFAULT_RUNNING_MODE
-from backend.vision.action_recognizer import ActionRecognizer, unknown_joints
+from backend.vision.action_recognizer import ActionRecognizer
 from backend.vision.sequence_matcher import match_sequence
-from backend.vision.template_matcher import (TemplateMatcher, features_to_vector,
-                                            missing_keys, template_compatible)
+from backend.vision.template_matcher import features_to_vector, missing_keys
 from backend.vision.video_source import VideoSource
 from backend.vision import frame_norm
 from backend.vision import feature_guard
+from backend.vision import matcher_registry
 from backend.vision import obs_guard
 
 try:
@@ -98,61 +98,20 @@ def resolve_source(args):
 def build_matchers(actions, space):
     """区分 rule / sequence 动作，返回 (rule_actions, seq_matchers)。
 
-    特征空间或**特征版本**不符的序列模板会被跳过而不是硬匹配——同一空间内特征
-    语义变更后旧模板的向量含义已变，拿它凑出的匹配结果就是误报。
+    保留这个薄壳是为了兼容既有调用方与测试；决策逻辑已全部收进
+    `matcher_registry.build`（此前它在本文件与 monitor_session 里各有一份实现，
+    并且已经分叉出了四处差异）。
     """
-    rule_actions = []
-    seq_matchers = {}
-    skipped = []
-    for a in actions:
-        if a.get("template_type") == "sequence":
-            td = a.get("template_data") or {}
-            vectors = td.get("vectors") or []
-            if len(vectors) < 2:
-                continue
-            ok, why = template_compatible(td, space, DEFAULT_RUNNING_MODE)
-            if not ok:
-                skipped.append((a.get("name") or a.get("id"), why))
-                continue
-            try:
-                th = float(td.get("threshold") or 0) or None
-                # excluded_dims：模板声明"这个动作不使用哪些维度"（脚不在画面里时
-                # 排除踝相关量）。必须在这里生效，否则那些维度会成为判别维度，
-                # 观测门控反而会要求脚必须在画面里。
-                seq_matchers[a["id"]] = TemplateMatcher(
-                    vectors, threshold=th, space=space,
-                    exclude=td.get("excluded_dims") or ())
-            except ValueError as e:
-                skipped.append((a.get("name") or a.get("id"), str(e)))
-        else:
-            rule_actions.append(a)
-    if skipped:
-        print(f"  [模板跳过] 当前特征空间 FEATURE_SPACE={space}，"
-              f"以下序列模板在本环境下不可用：")
-        for name, why in skipped:
-            print(f"    - {name}（{why}）")
-        # 给出**具体动作**而不是笼统一句"需重新录制"：用户刚按 3d 录完模板、
-        # 命令却仍以 2d 默认运行时，其实不需要重录。
-        if any(w.startswith("模板为 ") and w.endswith("空间") for _n, w in skipped):
-            other = "2d" if space == "3d" else "3d"
-            print(f"    这些模板是用 {other} 空间录的，**不用重录**："
-                  f"改用 FEATURE_SPACE={other} 运行即可，"
-                  f"或命令行 --space {other}")
-        if any("版本" in w for _n, w in skipped):
-            print("    版本不符说明特征定义已变，这类必须重录。")
-    valid = set(PoseEngine.compute_features([(0.5, 0.5, 1.0)] * 33).keys())
-    bad = [(a.get("name") or a.get("id"), unknown_joints(a.get("conditions"), valid))
-           for a in rule_actions]
-    bad = [(n, m) for n, m in bad if m]
-    if bad:
-        print("  [规则告警] 以下动作引用了不存在的关节名，条件将恒不成立（不会被识别）：")
-        for name, miss in bad:
-            print(f"    - {name}：{', '.join(miss)}")
-        print(f"    可用关节名：{', '.join(sorted(valid))}")
-    return rule_actions, seq_matchers
+    plan = matcher_registry.build(actions, space)
+    plan.log()
+    return plan.rule_actions, plan.seq_matchers
 
 
 def main():
+    # 视觉层的诊断信息（模板跳过 / 失稳帧 / 观测门控等）已改用 logging，
+    # 这里配置 handler，保证命令行下与改造前一样看得到。
+    from backend import logging_setup
+    logging_setup.setup()
     db.init_db()
     parser = argparse.ArgumentParser()
     parser.add_argument("--camera", type=int, default=0)
@@ -170,7 +129,7 @@ def main():
         print("动作模板为空，请先在后台添加识别动作")
         return
     action_map = {a["id"]: a for a in actions}
-    space = (getattr(config, "FEATURE_SPACE", "2d") or "2d").strip().lower()
+    space = matcher_registry.resolve_space()
     rule_actions, seq_matchers = build_matchers(actions, space)
     print(f"动作模板: {len(rule_actions)} 个规则型, {len(seq_matchers)} 个序列型"
           f"（特征空间 FEATURE_SPACE={space}）")

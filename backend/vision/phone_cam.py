@@ -26,6 +26,7 @@ import argparse
 import datetime
 import http.server
 import ipaddress
+import logging
 import os
 import shutil
 import socket
@@ -36,6 +37,8 @@ import sys
 import threading
 import time
 from collections import deque
+
+logger = logging.getLogger(__name__)
 
 CERT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))), ".workbuddy")
@@ -166,18 +169,18 @@ def _gen_with_openssl(ips, quiet=False):
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     except Exception as e:
         if not quiet:
-            print(f"  openssl 调用失败：{e}")
+            logger.warning("  openssl 调用失败：%s", e)
         return False
     if r.returncode == 0 and os.path.exists(CERT_PEM) and os.path.exists(KEY_PEM):
         _save_cert_ips(ips)
         if not quiet:
-            print("  已用 openssl 生成（无需任何 Python 第三方包）")
+            logger.info("  已用 openssl 生成（无需任何 Python 第三方包）")
         return True
     if not quiet:
         detail = (r.stderr or "").strip().splitlines()
-        print("  openssl 生成失败：" + (detail[-1] if detail
-                                       else "退出码 %d（版本可能不支持 -addext）"
-                                            % r.returncode))
+        logger.warning("  openssl 生成失败：%s",
+                       detail[-1] if detail
+                       else "退出码 %d（版本可能不支持 -addext）" % r.returncode)
     return False
 
 
@@ -219,7 +222,7 @@ def _gen_with_cryptography(ips, quiet=False):
         f.write(cert.public_bytes(serialization.Encoding.PEM))
     _save_cert_ips(ips)
     if not quiet:
-        print("  已用 cryptography 生成")
+        logger.info("  已用 cryptography 生成")
     return True
 
 
@@ -232,21 +235,22 @@ def ensure_cert(ips, quiet=False):
     if _cert_covers(ips):
         return True
     if not quiet and (os.path.exists(CERT_PEM) or os.path.exists(KEY_PEM)):
-        print("  局域网地址有变化，重新签发证书...")
+        logger.info("  局域网地址有变化，重新签发证书...")
     elif not quiet:
-        print("正在生成自签证书（首次运行一次，之后复用）...")
+        logger.info("正在生成自签证书（首次运行一次，之后复用）...")
 
     if _gen_with_openssl(ips, quiet) or _gen_with_cryptography(ips, quiet):
         if not quiet:
-            print(f"  证书已写入 {CERT_DIR}")
+            logger.info("  证书已写入 %s", CERT_DIR)
         return True
 
     if not quiet:
-        print()
-        print("!! 无法生成证书：本机既没有 openssl，也没有 Python 的 cryptography 包。")
-        print("   任选其一即可：")
-        print("     a) 安装 Git for Windows（自带 openssl），然后重跑；")
-        print("     b) 执行  pip install cryptography   再重跑。")
+        logger.error("")
+        logger.error("!! 无法生成证书：本机既没有 openssl，"
+                     "也没有 Python 的 cryptography 包。")
+        logger.error("   任选其一即可：")
+        logger.error("     a) 安装 Git for Windows（自带 openssl），然后重跑；")
+        logger.error("     b) 执行  pip install cryptography   再重跑。")
     return False
 
 
@@ -816,6 +820,11 @@ def print_qr(url, out=print):
 
 
 def main(argv=None):
+    # 独立脚本入口：配置本项目日志，使视觉层的诊断信息照常显示
+    # （这些信息原本是 print，现走 logger，格式默认与 print 一致）。
+    from backend import logging_setup
+    logging_setup.setup()
+
     ap = argparse.ArgumentParser(
         description="手机当摄像头（手机只需浏览器，无需装 App）")
     ap.add_argument("--port", type=int, default=DEFAULT_HTTPS_PORT,
@@ -831,18 +840,18 @@ def main(argv=None):
     try:
         tw, th = (int(x) for x in args.target.lower().split("x"))
     except Exception:
-        print(f"--target 格式错误：{args.target}（应为 1280x720）")
+        logger.error("--target 格式错误：%s（应为 1280x720）", args.target)
         return 2
 
     if abs(tw / th - 16 / 9) > 0.02:
-        print(f"警告：{tw}x{th} 不是 16:9。二维特征对宽高比敏感，"
-              f"比例与录模板时不一致会系统性偏移角度。")
+        logger.warning("警告：%dx%d 不是 16:9。二维特征对宽高比敏感，"
+                       "比例与录模板时不一致会系统性偏移角度。", tw, th)
 
     svc = PhoneCamService(https_port=args.port, fps=args.fps, target=(tw, th))
     try:
         svc.start()
     except RuntimeError as e:
-        print(f"!! {e}")
+        logger.error("!! %s", e)
         return 3
 
     _print_hint(svc)
@@ -853,7 +862,7 @@ def main(argv=None):
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
-        print("\n已停止。")
+        logger.info("\n已停止。")
     finally:
         svc.stop()
     return 0

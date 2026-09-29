@@ -138,6 +138,45 @@ def client(shim):
         yield c
 
 
+@pytest.fixture()
+def no_camera(monkeypatch):
+    """阻止监控会话真的去打开摄像头。
+
+    `MonitorSession` 起后台线程后会走到 `cv2.VideoCapture(0, CAP_DSHOW)`
+    （见 backend/vision/video_source.py::open）。在没有摄像头的机器上，
+    DSHOW 的原生代码会抛 access violation，faulthandler 打出
+    「Windows fatal exception: access violation」并 dump 全部线程栈——
+    用例虽然仍然全绿（崩的是后台线程），但整套输出看起来像测试炸了，
+    让人无法判断真的有没有失败。
+
+    这个夹具只让 `VideoSource.open` 返回 False：会话照常创建、鉴权照常可测，
+    只是不碰硬件。需要真实画面的测试属于视觉层，不该放在接口层
+    （本层本就不依赖 opencv）。
+    """
+    from backend.vision.video_source import VideoSource
+    monkeypatch.setattr(VideoSource, "open", lambda self: False)
+    return None
+
+
+@pytest.fixture(autouse=True)
+def _isolate_project_logging():
+    """用例之间不留本项目的日志 handler。
+
+    `client` 夹具会触发 FastAPI lifespan，而 lifespan 里调用了
+    `logging_setup.setup()`（视觉层已从 print 改为 logging，服务端必须配好
+    handler 才能看见模板跳过 / 失稳帧 / 观测门控这些关键诊断）。
+    这个 handler 是模块级单例，若不清理会一路留到后续用例——
+    在 `-s` 或失败输出里表现为一串和当前用例无关的日志。
+
+    用 `caplog` 断言日志的用例不受影响：caplog 挂在 root 上，
+    本项目 logger 保持 propagate=True，记录照常向上传播。
+    """
+    from backend import logging_setup
+    logging_setup.reset()
+    yield
+    logging_setup.reset()
+
+
 # ---------- 测试便捷函数 ----------
 
 def login(client, username, password):

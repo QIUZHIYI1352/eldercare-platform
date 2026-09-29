@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from backend import auth
 from backend import ratelimit
 from backend import database as db
+from backend.roles import ELDERLY_CAREGIVER
 from config import ROLES
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -70,7 +71,7 @@ def register(payload: dict, request: Request):
     username = (payload.get("username") or "").strip()
     password = payload.get("password") or ""
     name = (payload.get("name") or "").strip() or username
-    role = payload.get("role") or "elderly_caregiver"
+    role = payload.get("role") or ELDERLY_CAREGIVER
     # 字段长度限制：users.username 为 VARCHAR(64)，超长会触发数据库异常
     if not username or len(username) < 3:
         raise HTTPException(status_code=400, detail="用户名至少 3 位")

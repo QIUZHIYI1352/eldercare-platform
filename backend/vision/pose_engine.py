@@ -3,6 +3,7 @@
 兼容 mediapipe >= 1.0（旧版 mp.solutions 已被移除）。
 模型文件缺失时自动从官方源下载。
 """
+import logging
 import math
 import os
 import urllib.request
@@ -24,6 +25,8 @@ except Exception:  # pragma: no cover
     mp_python = None
     vision = None
     _HAS_MP = False
+
+logger = logging.getLogger(__name__)
 
 # 人体 33 关键点索引（与 mediapipe PoseLandmark 顺序一致）
 LM = {
@@ -54,11 +57,11 @@ def ensure_model(path=None):
         return path
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        print(f"正在下载 PoseLandmarker 模型到 {path} ...")
+        logger.info("正在下载 PoseLandmarker 模型到 %s ...", path)
         urllib.request.urlretrieve(_MODEL_URL, path)
         return path
     except Exception as e:  # pragma: no cover
-        print(f"模型下载失败: {e}")
+        logger.error("模型下载失败: %s", e)
         return None
 
 
@@ -141,9 +144,9 @@ class PoseEngine:
             except Exception as e:  # pragma: no cover
                 last_err = e
         if not self.available and last_err is not None:  # pragma: no cover
-            print(f"PoseLandmarker 初始化失败: {last_err}")
+            logger.error("PoseLandmarker 初始化失败: %s", last_err)
         elif want_video and self._mode != "video":  # pragma: no cover
-            print("提示：VIDEO 模式不可用，已退回 IMAGE 模式（精度与帧率会下降）")
+            logger.warning("提示：VIDEO 模式不可用，已退回 IMAGE 模式（精度与帧率会下降）")
 
     @property
     def mode(self):

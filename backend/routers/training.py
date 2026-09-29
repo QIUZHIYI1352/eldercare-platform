@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends
 
 from backend import auth
 from backend import database as db
+from backend.roles import TEACHER_ROLES
 from .auth_router import current_user
 
 router = APIRouter(prefix="/api/training", tags=["training"])
@@ -10,7 +11,7 @@ router = APIRouter(prefix="/api/training", tags=["training"])
 
 @router.get("/records")
 def list_records(user=Depends(current_user)):
-    if user["role"] in ("admin", "elderly_service_teacher"):
+    if user["role"] in TEACHER_ROLES:
         where = ""
     else:
         where = "WHERE t.user_id = ?"
