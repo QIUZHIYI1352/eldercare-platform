@@ -106,13 +106,15 @@ class PoseEngine:
     """
 
     def __init__(self, model_path=None, min_detection=0.5, min_tracking=0.5,
-                 running_mode=DEFAULT_RUNNING_MODE, fps=30.0):
+                 running_mode=DEFAULT_RUNNING_MODE, fps=30.0, num_poses=1,
+                 min_presence=0.5):
         self.available = False
         self.landmarker = None
         self._mode = "image"
         self._fps = float(fps) if fps and fps > 0 else 30.0
         self._tick = 0
         self._last_ts = -1
+        self._num_poses = int(num_poses) if num_poses else 1
         if not _HAS_MP or cv2 is None:
             return
         model = ensure_model(model_path)
@@ -132,9 +134,9 @@ class PoseEngine:
                 options = vision.PoseLandmarkerOptions(
                     base_options=base,
                     running_mode=mode,
-                    num_poses=1,
+                    num_poses=self._num_poses,
                     min_pose_detection_confidence=min_detection,
-                    min_pose_presence_confidence=0.5,
+                    min_pose_presence_confidence=min_presence,
                     min_tracking_confidence=min_tracking,
                 )
                 self.landmarker = vision.PoseLandmarker.create_from_options(options)
@@ -200,6 +202,25 @@ class PoseEngine:
         world = getattr(result, "pose_world_landmarks", None) or []
         pts3d = [(lm.x, lm.y, lm.z) for lm in world[0]] if world else []
         return True, pts2d, pts3d
+
+    def detect_all(self, frame, ts_ms=None):
+        """一次推理返回**所有**检测到的人 [(pts2d, pts3d), ...]。
+
+        仅当 num_poses > 1 时才可能返回多个人；num_poses=1 时等价于最多一个。
+        用于「双人画面锁定护理员」这类场景：调用方拿到所有人后自行选人
+        （如按躯干颜色），而不是让检测器替你做这个不确定的选择。
+        """
+        result = self._infer(frame, ts_ms)
+        if result is None or not result.pose_landmarks:
+            return []
+        world = getattr(result, "pose_world_landmarks", None) or []
+        out = []
+        for i, pl in enumerate(result.pose_landmarks):
+            pts2d = [(lm.x, lm.y, getattr(lm, "visibility", 1.0))
+                     for lm in pl]
+            pts3d = [(lm.x, lm.y, lm.z) for lm in world[i]] if i < len(world) else []
+            out.append((pts2d, pts3d))
+        return out
 
     def landmarks_from_frame(self, frame, ts_ms=None):
         """返回 (是否检测到, 关键点归一化坐标列表[(x,y,visibility)])"""

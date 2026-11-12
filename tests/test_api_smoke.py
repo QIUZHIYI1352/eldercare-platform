@@ -206,6 +206,29 @@ def test_process_requires_name(client):
                        headers=as_admin(client)).status_code == 400
 
 
+def test_feeding_process_seeded_with_recognizable_steps(client):
+    """标准步骤库「协助老年人进食护理操作」应已种子录入，且步骤只绑
+    可被姿态识别出来的动作（不硬塞认知/精细手部类环节）。
+
+    设计取舍见 backend/seed.py 的录入注释：评估沟通、试温选餐具、鼓励自理、
+    密切观察等环节姿态引擎「看不见」，若硬绑进比对会被误判成「遗漏」。
+    """
+    h = as_admin(client)
+    items = client.get("/api/processes", headers=h).json()["items"]
+    row = next((p for p in items if p["name"] == "协助老年人进食护理操作"), None)
+    assert row is not None, "种子应已录入「协助老年人进食护理操作」流程"
+
+    detail = client.get(f"/api/processes/{row['id']}", headers=h).json()
+    names = [s["name"] for s in detail["steps"]]
+    assert [s["order"] for s in detail["steps"]] == [1, 2, 3, 4]
+    # 每一步都必须绑了动作 id（无动作的步骤不该出现在机器比对流程里）
+    assert all(s["action_id"] for s in detail["steps"])
+    # 步骤名反映的是姿态动作，而非认知类环节
+    assert any("洗手" in n for n in names)
+    assert any("喂食" in n for n in names)
+    assert any("擦拭" in n for n in names)
+
+
 # ---------- 动作模板 ----------
 
 def test_action_rule_validation(client):

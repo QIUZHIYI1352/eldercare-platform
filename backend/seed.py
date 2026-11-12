@@ -92,6 +92,82 @@ def seed():
                 (pid, pname, cat, desc, db.json_dump(step_list), "system", db.now()),
             )
 
+    # ---- 进食护理专用动作「抬臂到面部」（幂等，按名查重）----
+    # 现有「双臂抬起」要求双手过肩（hand_height <= -0.1），而进食护理的
+    # 「擦拭口角」只需手抬到面部/嘴的高度（hand_height <= 0.5）。用「双臂抬起」
+    # 会漏报真实擦拭动作——护理员擦嘴角时手只到嘴的高度、不过肩。故为进食
+    # 场景单独建「抬臂到面部」，不动共享的「双臂抬起」（它仍被口腔护理/翻身/
+    # 转移等需要过肩的场景使用）。
+    _wipe_name = "抬臂到面部（擦拭口角）"
+    _wipe = db.query_one("SELECT id FROM actions WHERE name = ?", (_wipe_name,))
+    if _wipe:
+        _wipe_id = _wipe["id"]
+    else:
+        _wipe_id = db.gen_id("act")
+        db.execute(
+            "INSERT INTO actions (id, name, category, description, conditions, duration, sample_ref, template_type, template_data, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (_wipe_id, _wipe_name, "通用",
+             "双手抬到面部高度进行擦拭口角/喂食，不必过肩（区别于双臂抬起过肩）",
+             db.json_dump([
+                 {"joint": "hand_height_left", "op": "<=", "value": 0.5},
+                 {"joint": "hand_height_right", "op": "<=", "value": 0.5},
+             ]), 0.5, "", "rule", db.json_dump({}), "system", db.now()),
+        )
+
+    # ---- 协助老年人进食护理操作（幂等录入，按名查重）----
+    # 底稿在 docs/协助老年人进食护理操作-标准步骤库.md。步骤只保留姿态可识别的
+    # 动作（洗手 / 协助坐直前倾 / 屈膝喂食 / 抬臂擦拭口角）；认知/精细手部环节
+    # 姿态引擎看不见，留在文档做人工评分参考，不硬塞进比对（否则被误判「遗漏」）。
+    _feeding_name = "协助老年人进食护理操作"
+    _feeding = db.query_one(
+        "SELECT id, steps FROM processes WHERE name = ?", (_feeding_name,))
+    if _feeding is None:
+        # 全新库：新建，第 4 步绑「抬臂到面部」
+        _act = {}
+        for _aname in ("双手靠近", "弯腰操作", "屈膝下蹲", _wipe_name):
+            _row = db.query_one("SELECT id FROM actions WHERE name = ?", (_aname,))
+            if _row:
+                _act[_aname] = _row["id"]
+        _steps = []
+        _order = 0
+        for _sname, _aname in [
+            ("洗手准备（双手搓洗）", "双手靠近"),
+            ("协助老人坐直前倾", "弯腰操作"),
+            ("屈膝下蹲喂食（视线平齐）", "屈膝下蹲"),
+            ("抬臂擦拭口角", _wipe_name),
+        ]:
+            if _aname not in _act:
+                continue
+            _order += 1
+            _steps.append({"order": _order, "name": _sname,
+                           "action_id": _act[_aname]})
+        if _steps:
+            db.execute(
+                "INSERT INTO processes (id, name, category, description, steps, created_by, created_at) VALUES (?,?,?,?,?,?,?)",
+                (db.gen_id("proc"), _feeding_name, "生活照料",
+                 "协助老年人进食的规范操作：进食前准备→协助进食→进食后整理。"
+                 "机器比对仅覆盖姿态可识别的动作，完整文字规范见标准步骤库文档。",
+                 db.json_dump(_steps), "system", db.now()),
+            )
+    else:
+        # 旧库已存在：把第 4 步从「双臂抬起」迁移到「抬臂到面部」
+        _steps = db.json_load(_feeding["steps"])
+        _old = db.query_one("SELECT id FROM actions WHERE name = ?", ("双臂抬起",))
+        _old_id = _old["id"] if _old else None
+        _changed = False
+        for _s in _steps:
+            if _s.get("order") == 4 and _old_id and _s.get("action_id") == _old_id:
+                _s["action_id"] = _wipe_id
+                _changed = True
+        if _changed:
+            db.execute("UPDATE processes SET steps = ? WHERE id = ?",
+                       (db.json_dump(_steps), _feeding["id"]))
+
+    # ---- 补历史动作的 template_type（seed 早期漏写，不影响判定但数据应规范）----
+    db.execute(
+        "UPDATE actions SET template_type = 'rule' "
+        "WHERE template_type IS NULL OR template_type = ''")
+
     # ---- 示例设备 ----
     if db.query_one("SELECT COUNT(*) AS c FROM devices")["c"] == 0:
         db.execute(
