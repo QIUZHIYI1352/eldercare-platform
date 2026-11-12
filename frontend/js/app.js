@@ -124,6 +124,7 @@ const App = {
         { title: "练习", items: [
           { key: "monitoring", label: "实时监控" },
           { key: "assessment", label: "动作对比" },
+          { key: "follow", label: "跟练参照" },
           { key: "training", label: "培训记录" }] },
       ];
       if (isAdmin) {
@@ -136,6 +137,7 @@ const App = {
     if (isStudent) {
       return [{ title: "学习", items: [
         { key: "mytasks", label: "我的任务" },
+        { key: "follow", label: "跟练参照" },
         { key: "assessment", label: "动作对比" },
         { key: "monitoring", label: "实时监控" },
         { key: "training", label: "个人记录" },
@@ -164,10 +166,12 @@ const App = {
       this._liveTimer = null;
     }
     if ((view !== "monitoring" && view !== "assessment") && this.state.monSession) this.stopMonitor(true);
+    if (view !== "follow" && this.state.followSession) this.stopFollow(true);
     document.querySelectorAll(".nav-item").forEach(el =>
       el.classList.toggle("active", el.dataset.view === view));
     const titles = { dashboard: "仪表盘", processes: "护理流程管理", actions: "动作模板管理",
       devices: "监控设备管理", monitoring: "实时监管", assessment: "动作对比", training: "培训记录",
+      follow: "跟练参照",
       classes: "班级管理", tasks: "任务发布", mytasks: "我的任务",
       live: "教学看板", archive: "学员档案", library: "步骤库",
       messages: "消息", tv: "大屏模式",
@@ -178,6 +182,7 @@ const App = {
       actions: () => this.renderActions(), devices: () => this.renderDevices(),
       monitoring: () => this.renderMonitoring(), assessment: () => this.renderAssessment(),
       training: () => this.renderTraining(),
+      follow: () => this.renderFollow(),
       classes: () => this.renderClasses(), tasks: () => this.renderTasks(),
       mytasks: () => this.renderMyTasks(),
       live: () => this.renderLive(), archive: () => this.renderArchive(),
@@ -201,6 +206,10 @@ const App = {
   // 画面帧地址：<img> 无法带 Authorization 头，改用 token 查询参数鉴权
   frameUrl(sid) {
     return "/api/monitoring/sessions/" + sid + "/frame?token="
+      + encodeURIComponent(this.state.token || "") + "&t=" + Date.now();
+  },
+  followFrameUrl(sid) {
+    return "/api/follow/sessions/" + sid + "/frame?token="
       + encodeURIComponent(this.state.token || "") + "&t=" + Date.now();
   },
   openModal(html) {
@@ -781,6 +790,172 @@ const App = {
     }
     const detEl = document.getElementById("mon-detected");
     if (detEl) detEl.textContent = (s.detected_actions || []).join(" → ") || "-";
+  },
+
+  // ---------- 跟练参照 ----------
+  // 左示范视频 + 右摄像头实时画面，下方进度条 + 实时相似度/得分。
+  // 摄像头画面用 CSS 镜像（scaleX(-1)）呈现「照镜子」体验；后端不做镜像，
+  // 是为了与示范模板保持一致的左右语义（镜像会反转 l/r 特征，导致对齐失真）。
+  async renderFollow() {
+    const c = document.getElementById("content");
+    let data;
+    try { data = await this.api("/api/follow/templates"); }
+    catch (e) { alert(e.message); return; }
+    const items = data.items || [];
+    if (!items.length) {
+      c.innerHTML = `<div class="card"><div class="card-head"><h3>跟练参照</h3></div>
+        <div class="empty">还没有示范模板。请先在服务端录制：<br>
+        <code>python follow_template.py --video 示范视频.mp4 --name "协助老年人进食护理操作"</code>
+        <br><br>录制后刷新本页即可选择。</div></div>`;
+      return;
+    }
+    const tplOpts = items.map(t =>
+      `<option value="${t.id}">${this.esc(t.name)}（${(t.duration || 0).toFixed(0)}s）</option>`).join("");
+    c.innerHTML = `
+      <div class="card">
+        <div class="card-head"><h3>跟练参照（照着示范视频做，实时比对像不像）</h3>
+          <span id="fl-status" class="tag tag-gray">未开始</span></div>
+        <div class="grid" style="grid-template-columns:1fr 1fr auto;gap:12px;align-items:end">
+          <div class="form-row" style="margin:0"><label>示范模板</label>
+            <select id="fl-template">${tplOpts}</select></div>
+          <div class="form-row" style="margin:0"><label>摄像头源（留空用本机摄像头）</label>
+            <input id="fl-source" placeholder="0 / rtsp://... / 手机源地址"></div>
+          <div style="display:flex;gap:8px">
+            <button class="btn btn-primary" id="fl-start" onclick="App.startFollow()">开始跟练</button>
+            <button class="btn btn-danger" id="fl-stop" onclick="App.stopFollow()" disabled>停止</button>
+          </div>
+        </div>
+        <div class="grid" style="grid-template-columns:1fr 1fr;margin-top:16px;gap:16px">
+          <div>
+            <div style="font-weight:600;margin-bottom:8px">示范视频（标准动作）</div>
+            <div style="background:#000;border-radius:10px;overflow:hidden;min-height:340px;display:flex;align-items:center;justify-content:center">
+              <video id="fl-demo" controls muted playsinline style="width:100%;max-height:520px;background:#000"></video>
+            </div>
+            <div style="margin-top:8px;font-size:13px;color:var(--muted)">
+              示范进度 <span id="fl-demo-time">0s</span> · 你的进度 <b id="fl-should" style="color:var(--primary)">--</b>
+            </div>
+          </div>
+          <div>
+            <div style="font-weight:600;margin-bottom:8px">你的动作（摄像头实时）</div>
+            <div style="background:#0f1115;border-radius:10px;min-height:340px;display:flex;align-items:center;justify-content:center;overflow:hidden">
+              <img id="fl-stream" style="max-width:100%;max-height:520px;display:none;transform:scaleX(-1)">
+              <span id="fl-placeholder" style="color:#4b5563">点「开始跟练」后，此处显示你的实时动作</span>
+            </div>
+          </div>
+        </div>
+        <div style="margin-top:16px">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+            <b>跟练进度</b>
+            <span id="fl-score" class="tag tag-gray">得分 --</span>
+          </div>
+          <div style="background:#1f2430;border-radius:8px;height:14px;overflow:hidden">
+            <div id="fl-progress" style="background:linear-gradient(90deg,#2563eb,#38bdf8);height:100%;width:0%;transition:width .3s"></div>
+          </div>
+          <div id="fl-hint" style="margin-top:10px;font-size:13px;color:var(--muted)">等待开始…</div>
+        </div>
+      </div>`;
+    this.stopFollow(true);
+  },
+  async startFollow() {
+    const templateId = document.getElementById("fl-template").value;
+    const source = document.getElementById("fl-source").value.trim() || "0";
+    if (!templateId) { alert("请先选择示范模板"); return; }
+    try {
+      const data = await this.api("/api/follow/sessions", "POST", { source, template_id: templateId });
+      this.state.followSession = data.session_id;
+      const img = document.getElementById("fl-stream");
+      img.style.display = "block";
+      document.getElementById("fl-placeholder").style.display = "none";
+      document.getElementById("fl-start").disabled = true;
+      document.getElementById("fl-stop").disabled = false;
+      document.getElementById("fl-status").className = "tag tag-green";
+      document.getElementById("fl-status").textContent = "跟练中";
+      // 示范视频从头播放（静音自动播，浏览器可能拦，用户可点播放）
+      const demo = document.getElementById("fl-demo");
+      if (data.template && data.template.video) {
+        demo.src = data.template.video;
+        demo.currentTime = 0;
+        demo.play().catch(() => {});
+      }
+      this.refreshFollowFrame();
+      if (this._followFrameTimer) clearInterval(this._followFrameTimer);
+      this._followFrameTimer = setInterval(() => this.refreshFollowFrame(), 120);
+      this.pollFollow();
+    } catch (e) { alert(e.message); }
+  },
+  refreshFollowFrame() {
+    const sid = this.state.followSession;
+    if (!sid) return;
+    const img = document.getElementById("fl-stream");
+    if (img) img.src = this.followFrameUrl(sid);
+  },
+  async stopFollow(silent) {
+    if (this.state.followSession) {
+      try { await this.api("/api/follow/sessions/" + this.state.followSession, "DELETE"); } catch (e) {}
+      this.state.followSession = null;
+    }
+    if (this._followTimer) { clearInterval(this._followTimer); this._followTimer = null; }
+    if (this._followFrameTimer) { clearInterval(this._followFrameTimer); this._followFrameTimer = null; }
+    const img = document.getElementById("fl-stream");
+    if (img) { img.style.display = "none"; img.src = ""; }
+    const ph = document.getElementById("fl-placeholder");
+    if (ph) ph.style.display = "";
+    const demo = document.getElementById("fl-demo");
+    if (demo) { demo.pause(); demo.removeAttribute("src"); }
+    const st = document.getElementById("fl-start");
+    if (st) st.disabled = false;
+    const sp = document.getElementById("fl-stop");
+    if (sp) sp.disabled = true;
+    const ms = document.getElementById("fl-status");
+    if (ms) { ms.className = "tag tag-gray"; ms.textContent = "未开始"; }
+    if (!silent) this.go("follow");
+  },
+  pollFollow() {
+    if (this._followTimer) clearInterval(this._followTimer);
+    this._followTimer = setInterval(async () => {
+      const sid = this.state.followSession;
+      if (!sid) { clearInterval(this._followTimer); this._followTimer = null; return; }
+      try {
+        const s = await this.api("/api/follow/sessions/" + sid + "/state");
+        this.renderFollowState(s);
+        if (s.running === false) this.stopFollow(true);
+      } catch (e) { /* 会话可能已结束 */ }
+    }, 500);
+  },
+  renderFollowState(s) {
+    if (s.error) {
+      const statusEl = document.getElementById("fl-status");
+      if (statusEl) { statusEl.className = "tag tag-red"; statusEl.textContent = "出错"; }
+      const hint = document.getElementById("fl-hint");
+      if (hint) hint.textContent = "出错：" + s.error;
+      return;
+    }
+    const progress = document.getElementById("fl-progress");
+    if (progress) progress.style.width = Math.min(100, Math.round((s.progress || 0) * 100)) + "%";
+    const scoreEl = document.getElementById("fl-score");
+    if (scoreEl) {
+      const sc = s.score || 0;
+      scoreEl.textContent = "得分 " + sc + "%";
+      scoreEl.className = "tag " + (sc >= 80 ? "tag-green" : sc >= 60 ? "tag-amber" : "tag-red");
+    }
+    const should = document.getElementById("fl-should");
+    if (should) {
+      should.textContent = (s.locked ? (s.progress_sec != null ? s.progress_sec + "s" : "--") : "未检测到人");
+    }
+    const demo = document.getElementById("fl-demo");
+    const demoTime = document.getElementById("fl-demo-time");
+    if (demoTime && demo && demo.duration) demoTime.textContent = demo.currentTime.toFixed(0) + "s";
+    const hint = document.getElementById("fl-hint");
+    if (hint) {
+      const sim = s.sim || 0;
+      let msg, cls = "var(--muted)";
+      if (!s.locked) { msg = "未检测到护理员，请站到镜头前（全身入镜，穿深色衣服更易识别）"; cls = "var(--danger, #ef4444)"; }
+      else if (sim >= 0.7) { msg = "动作到位，继续保持！"; cls = "#22c55e"; }
+      else if (sim >= 0.4) { msg = "动作与示范有偏差，注意调整姿态"; cls = "#f59e0b"; }
+      else { msg = "动作偏差较大，请对照示范视频调整"; cls = "#ef4444"; }
+      hint.innerHTML = `<span style="color:${cls}">● ${msg}</span>
+        <span style="margin-left:12px;color:var(--muted)">当前相似度 ${Math.round(sim * 100)}% · 已对齐 ${s.n_scored || 0} 帧</span>`;
+    }
   },
 
   // ---------- 动作对比 ----------

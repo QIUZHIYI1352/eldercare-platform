@@ -278,6 +278,22 @@ CREATE TABLE IF NOT EXISTS tasks (
     created_by TEXT,
     created_at INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS follow_templates (
+    id VARCHAR(64) PRIMARY KEY,
+    name TEXT NOT NULL,
+    process_id TEXT,
+    video_path TEXT,
+    video_served TEXT,
+    space TEXT,
+    version INTEGER,
+    frames INTEGER,
+    vectors MEDIUMTEXT,
+    ts MEDIUMTEXT,
+    duration REAL,
+    created_by TEXT,
+    created_at INTEGER
+);
 """
 
 

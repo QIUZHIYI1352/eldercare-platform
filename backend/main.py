@@ -11,7 +11,8 @@ from backend import auth
 from backend import database as db
 from backend.routers import (auth_router, users, processes, actions,
                              devices, monitoring, training, privacy, assessment,
-                             classes, tasks, dashboard, messages, phone_cam)
+                             classes, tasks, dashboard, messages, phone_cam,
+                             follow)
 
 
 @asynccontextmanager
@@ -65,6 +66,7 @@ app.include_router(dashboard.router)
 app.include_router(dashboard.teacher_router)
 app.include_router(messages.router)
 app.include_router(phone_cam.router)
+app.include_router(follow.router)
 
 
 @app.exception_handler(auth.PermissionDenied)
@@ -86,6 +88,12 @@ def health():
     )
     return {"status": "ok", "app": "eldercare", "vision_available": vision_available}
 
+
+# 示范视频等媒体资源（「跟练参照」页播放示范视频用）。
+# 必须先于 "/" 的静态挂载注册，否则 /media/* 会被 catch-all 的 "/" 抢先处理。
+media_dir = os.path.join(config.BASE_DIR, "media")
+if os.path.isdir(media_dir):
+    app.mount("/media", StaticFiles(directory=media_dir), name="media")
 
 # 前端静态资源
 frontend_dir = os.path.join(config.BASE_DIR, "frontend")
