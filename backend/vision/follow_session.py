@@ -18,6 +18,7 @@ import numpy as np
 import config
 from backend.vision.video_source import VideoSource, use_video_clock
 from backend.vision.pose_engine import PoseEngine
+from backend.vision.hand_engine import HandEngine, draw_hands
 from backend.vision.person_lock import pick_caregiver_index
 from backend.vision.follow_align import FollowAligner
 from backend.vision.template_matcher import features_to_vector, missing_keys
@@ -65,7 +66,7 @@ class FollowSession:
             "sim": 0.0, "score": 0.0,
             "locked": False, "lock_mode": None, "off_screen": 0,
             "n_scored": 0, "n_locked": 0, "n_gated": 0,
-            "unstable_frames": 0,
+            "unstable_frames": 0, "hands_seen": False,
         }
 
     def start(self):
@@ -137,6 +138,7 @@ class FollowSession:
             return
         engine = PoseEngine(fps=cap.fps, num_poses=2, min_detection=0.3,
                             min_presence=0.3)
+        hand_engine = HandEngine()
         self._guard = guard_mod.FeatureGuard(fps=cap.fps)
 
         off_since = None
@@ -167,6 +169,10 @@ class FollowSession:
             n_locked += 1
             pts2d, pts3d = poses[idx]
             engine.draw(frame, pts2d)
+            # 手部细节：ROI 检测 + 骨架叠加（进食护理的拿勺/喂饭/擦嘴在此可见）
+            hands_list = hand_engine.detect_for_poses(frame, [poses[idx]])
+            hands = hands_list[0] if hands_list else {"left": None, "right": None}
+            draw_hands(frame, hands)
             self._publish_jpeg(frame)
 
             if not pts3d:
@@ -174,7 +180,7 @@ class FollowSession:
                 self._set_state(locked=True, lock_mode=lock_mode, off_screen=0)
                 continue
 
-            feats = PoseEngine.compute_features_3d(pts3d)
+            feats = PoseEngine.compute_features_3d(pts3d, hands=hands, pts2d=pts2d)
             gate_ok, _why, bad = self._guard.check(feats, time.time())
             if not gate_ok:
                 n_gated += 1
@@ -194,10 +200,12 @@ class FollowSession:
                 sim=round(sim, 3), score=self.aligner.avg_score,
                 n_scored=self.aligner.n_scored, n_locked=n_locked,
                 n_gated=n_gated, unstable_frames=self._guard.gated,
+                hands_seen=bool(hands.get("left") or hands.get("right")),
             )
 
         cap.release()
         engine.close()
+        hand_engine.close()
         self._set_state(running=False)
         self._running = False
 

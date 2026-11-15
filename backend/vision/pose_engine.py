@@ -39,26 +39,47 @@ LM = {
     "left_ankle": 27, "right_ankle": 28,
 }
 
-_MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
-              "pose_landmarker_lite/float16/1/pose_landmarker_lite.task")
-_MODEL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                           "..", "..", "models", "pose_landmarker_lite.task")
-
-# 默认运行模式。改动它等于改动整条链路的特征质量与误报率，
+# 身体模型档位：精度与速度的取舍（实测同一段 720p 双人视频、num_poses=2）：
+#   lite : 16.9 ms/帧 (59 fps)，远景小人体下骨架有明显错位/交叉
+#   full : 23.1 ms/帧 (43 fps)，骨架贴合显著更好（同帧并排对比可见交叉线消失）
+#   heavy: 30.7 MB，精度最高但实时跟练吃力，暂不作为默认
+# 默认档位选择 full：跟练对「贴合准确」的要求高于对 59fps 的要求，
+# 43 fps 仍高于演示视频与常规摄像头的 30fps，实时性不受影响。
+MODEL_VARIANTS = {
+    "lite": ("pose_landmarker_lite", 5777746),
+    "full": ("pose_landmarker_full", 9398198),
+    "heavy": ("pose_landmarker_heavy", 30664242),
+}
+# 默认运行档位。改动它等于改动整条链路的特征质量与误报率，
 # 因此单独抽出来做单一事实来源（模板录制的 engine_mode 标记也引用它）。
+DEFAULT_MODEL_VARIANT = "full"
 DEFAULT_RUNNING_MODE = "video"
 
+_MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
+              "{name}/float16/1/{name}.task")
+_MODEL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "..", "..", "models", "{name}.task")
 
-def ensure_model(path=None):
-    """模型文件不存在时自动下载，返回模型路径（失败返回 None）。"""
-    path = path or _MODEL_PATH
-    path = os.path.abspath(path)
+
+def ensure_model(path=None, variant=DEFAULT_MODEL_VARIANT):
+    """模型文件不存在时自动下载，返回模型路径（失败返回 None）。
+
+    path: 显式路径优先（向后兼容旧调用）。
+    variant: 档位名（lite/full/heavy），决定下载哪个 .task 文件。
+    """
+    if path:
+        path = os.path.abspath(path)
+        if os.path.exists(path):
+            return path
+        # 旧调用传了不存在路径时按原样尝试下载会 404，直接返回 None 由上层降级
+    name = MODEL_VARIANTS.get(variant, MODEL_VARIANTS[DEFAULT_MODEL_VARIANT])[0]
+    path = os.path.abspath(_MODEL_PATH.format(name=name))
     if os.path.exists(path):
         return path
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        logger.info("正在下载 PoseLandmarker 模型到 %s ...", path)
-        urllib.request.urlretrieve(_MODEL_URL, path)
+        logger.info("正在下载 PoseLandmarker(%s) 模型到 %s ...", variant, path)
+        urllib.request.urlretrieve(_MODEL_URL.format(name=name), path)
         return path
     except Exception as e:  # pragma: no cover
         logger.error("模型下载失败: %s", e)
@@ -107,7 +128,7 @@ class PoseEngine:
 
     def __init__(self, model_path=None, min_detection=0.5, min_tracking=0.5,
                  running_mode=DEFAULT_RUNNING_MODE, fps=30.0, num_poses=1,
-                 min_presence=0.5):
+                 min_presence=0.5, model_variant=DEFAULT_MODEL_VARIANT):
         self.available = False
         self.landmarker = None
         self._mode = "image"
@@ -117,7 +138,7 @@ class PoseEngine:
         self._num_poses = int(num_poses) if num_poses else 1
         if not _HAS_MP or cv2 is None:
             return
-        model = ensure_model(model_path)
+        model = ensure_model(model_path, variant=model_variant)
         if not model:
             return
 
@@ -319,7 +340,7 @@ class PoseEngine:
         return f
 
     @staticmethod
-    def compute_features_3d(pts):
+    def compute_features_3d(pts, hands=None, pts2d=None):
         """由米制三维关键点计算「机位无关」特征（模板匹配的 3D 特征空间）。
 
         与 compute_features（二维图像空间）的区别：
@@ -330,6 +351,15 @@ class PoseEngine:
 
         刻意回避的量：鼻子的三维夹角（单目深度估计中最不稳，实测漂移 3.55σ）、
         相对图像竖直方向的任何量。
+
+        hands: 可选，HandEngine.detect_for_poses 输出中**本人的**手部数据
+        {"left": 21点|None, "right": 21点|None}。传入时额外输出 4 个手部
+        细节特征（v3 特征空间的 l/r_hand_to_face、l/r_grip）；未检出的手
+        与未传入 hands 时均输出 0.0 哨兵（约定见 hand_engine 模块文档）。
+        手到脸距离用的是二维图像坐标比值（/肩宽），对手在画面中的大小
+        不敏感，但对视角有一定敏感性——这是单目手部无米制三维的权衡，
+        如实记录而不是假装它机位无关。
+        pts2d: 可选，本人 2D 归一化关键点（hand_to_face 需要鼻子与肩宽）。
         """
         if len(pts) < 33:
             return {}
@@ -383,6 +413,23 @@ class PoseEngine:
         f["r_wrist_height"] = ry
         f["l_wrist_forward"] = lz
         f["r_wrist_forward"] = rz
+
+        # ---- v3 手部细节特征（0.0 = 未检出哨兵）----
+        f["l_hand_to_face"] = f["r_hand_to_face"] = 0.0
+        f["l_grip"] = f["r_grip"] = 0.0
+        if hands:
+            from backend.vision.hand_engine import compute_hand_features, hand_to_face
+            for side in ("left", "right"):
+                hp = hands.get(side)
+                hf = compute_hand_features(hp)
+                if hf:
+                    f[f"{side[0]}_grip"] = hf["grip"]
+                if pts2d and len(pts2d) >= 33:
+                    sw = _dist((pts2d[LM["left_shoulder"]][0], pts2d[LM["left_shoulder"]][1]),
+                               (pts2d[LM["right_shoulder"]][0], pts2d[LM["right_shoulder"]][1]))
+                    d = hand_to_face(hp, pts2d[LM["nose"]], sw)
+                    if d is not None:
+                        f[f"{side[0]}_hand_to_face"] = d
         return f
 
     def draw(self, frame, pts, features=None, blur_face=False):

@@ -18,14 +18,27 @@ FEATURE_ORDER = [
     "head_height",
 ]
 
-# 3D「机位无关」特征向量（18 维，由 PoseEngine.compute_features_3d 提供）
+# 3D「机位无关」特征向量（22 维 = 18 身体 + 4 手部，v3 起）
+# 由 PoseEngine.compute_features_3d（身体）+ hand_engine.compute_hand_features /
+# hand_to_face（手部）提供。手部 4 维的约定：**0.0 = 未检出哨兵**
+# （这些量都是正数比值，0 不可能是真实值）。缺失处理见 HAND_KEYS 说明。
 FEATURE_ORDER_3D = [
     "l_elbow_angle", "r_elbow_angle", "l_shoulder_angle", "r_shoulder_angle",
     "l_knee_angle", "r_knee_angle", "l_hip_angle", "r_hip_angle",
     "trunk_vs_leg_angle", "hands_distance",
     "l_wrist_to_hip", "r_wrist_to_hip", "leg_extend", "ankle_distance",
     "l_wrist_height", "r_wrist_height", "l_wrist_forward", "r_wrist_forward",
+    # ---- v3 手部细节（进食护理的拿勺/喂饭/擦嘴动作核心在此）----
+    "l_hand_to_face", "r_hand_to_face",   # 手中心到鼻子的距离 / 肩宽
+    "l_grip", "r_grip",                    # 手指抓握度（握拳小、张手大）
 ]
+
+# v3 新增的手部维度。缺失（0.0 哨兵）的处理约定：
+# - 录制侧：整段提取完后，把手部维度为 0 的帧回填为该维**有效帧均值**
+#   （见 fill_hand_missing），保证模板统计不被「缺失=0」拉偏；
+# - 对齐侧：实时帧该维度为 0 时用模板均值替代——Z-score 后恰为 0，
+#   对相似度距离零贡献，缺失不会伪装成「做得不像」。
+HAND_KEYS_3D = ("l_hand_to_face", "r_hand_to_face", "l_grip", "r_grip")
 
 # ---- 特征空间版本管理 ----------------------------------------------------
 # 2d = 图像空间特征（旧版）：换机位后结构性地失配，只能机位固定时用
@@ -38,7 +51,9 @@ SPACE_3D = "3d"
 # 两个空间各自独立计数，数值相同不代表是同一套特征。
 # 版本 2（2d）：修正 trunk_inclination 的参照轴方向（原来直立=180°，
 #   与 actions.py 声明的「0=直立」相反）。版本 1 录制的模板必须重录。
-FEATURE_VERSION = {SPACE_2D: 2, SPACE_3D: 2}
+# v3（3d）：加入手部细节 4 维（l/r_hand_to_face、l/r_grip）。v2 模板缺这些
+#   维度，无法补录，必须重录。
+FEATURE_VERSION = {SPACE_2D: 2, SPACE_3D: 3}
 FEATURE_ORDER_BY_SPACE = {SPACE_2D: FEATURE_ORDER, SPACE_3D: FEATURE_ORDER_3D}
 
 # 默认 DTW 距离阈值。注意两个空间的距离量级完全不同：
@@ -105,6 +120,31 @@ def validate_exclude(exclude, space=SPACE_2D):
         if n not in out:
             out.append(n)
     return tuple(out)
+
+
+def fill_hand_missing(vectors, space=SPACE_3D):
+    """把序列中手部维度为 0（未检出哨兵）的帧回填为该维有效帧均值（录制侧用）。
+
+    逐维处理：某维全部缺失时保持 0（模板该维零方差 → 归一化下不参与判别），
+    部分缺失时用有效帧均值填。返回 (填充后的列表, 每维缺失帧数)。
+    """
+    order = feature_order(space)
+    hand_idx = [i for i, k in enumerate(order) if k in HAND_KEYS_3D]
+    arr = np.array(vectors, dtype=np.float32)
+    if arr.ndim != 2 or arr.shape[0] == 0 or not hand_idx:
+        return vectors, {}
+    missing = {}
+    filled = arr.copy()
+    for i in hand_idx:
+        col = arr[:, i]
+        valid = col > 0
+        n_missing = int((~valid).sum())
+        if n_missing == 0:
+            continue
+        missing[order[i]] = n_missing
+        if valid.any():
+            filled[~valid, i] = float(col[valid].mean())
+    return filled.tolist(), missing
 
 
 def missing_keys(features, space=SPACE_2D):

@@ -87,7 +87,7 @@ def test_missing_keys_detects_wrong_space_features():
     from backend.vision.pose_engine import PoseEngine
     f2d = PoseEngine.compute_features([(0.5, 0.5, 0.9)] * 33)
     miss = missing_keys(f2d, SPACE_3D)
-    assert len(miss) == 17
+    assert len(miss) == 21  # v3: 22 维里只有 hands_distance 两空间同名
     assert "hands_distance" not in miss, "两个空间同名的维度应在键层面漏过检查"
 
 
@@ -110,7 +110,7 @@ def test_wrong_space_vector_is_silently_all_zero():
     from backend.vision.pose_engine import PoseEngine
     f2d = PoseEngine.compute_features([(0.5, 0.5, 0.9)] * 33)
     vec = features_to_vector(f2d, SPACE_3D)
-    assert len(vec) == 18
+    assert len(vec) == 22  # v3: 18 身体 + 4 手部
     assert np.allclose(vec, 0.0)
 
 

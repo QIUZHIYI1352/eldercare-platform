@@ -22,6 +22,8 @@
 """
 import numpy as np
 
+from backend.vision.template_matcher import FEATURE_ORDER_3D, HAND_KEYS_3D
+
 # 锚点前后的搜索窗口（帧数）。模板按 15fps 采样时，30 帧 ≈ 前后各 2 秒。
 BACK = 30
 FORWARD = 30
@@ -49,6 +51,10 @@ class FollowAligner:
         std = np.where(std < 1e-6, 1.0, std)
         self._std = std
         self._norm = (self.vec - self._mean) / self._std
+        # v3 手部维度：实时帧里 0.0 = 未检出哨兵，更新时用模板均值替代
+        # （Z-score 后恰为 0，对距离零贡献——缺手不会伪装成「做得不像」）。
+        self.hand_idx = [FEATURE_ORDER_3D.index(k) for k in HAND_KEYS_3D
+                         if k in FEATURE_ORDER_3D and FEATURE_ORDER_3D.index(k) < self.vec.shape[1]]
         self.p = 0            # 学员进度（模板帧索引）
         self.score_acc = 0.0  # 累计相似度（供平均）
         self.n_scored = 0
@@ -67,11 +73,16 @@ class FollowAligner:
 
     def update(self, feat_vec, demo_sec):
         """输入一帧特征向量 + 示范视频当前播放秒数，返回 (progress_sec, sim, dist)。"""
-        v = np.asarray(feat_vec, dtype=np.float32)
-        if v.shape != self._mean.shape:
+        vn_input = np.asarray(feat_vec, dtype=np.float32)
+        if vn_input.shape != self._mean.shape:
             raise ValueError(
                 f"特征维度不符：模板 {self._mean.shape[0]} 维，"
-                f"输入 {v.shape[0]} 维。模板与实时必须用同一特征空间。")
+                f"输入 {vn_input.shape[0]} 维。模板与实时必须用同一特征空间。")
+        # 手部维度未检出（0.0 哨兵）→ 用模板均值替代，对距离零贡献
+        v = vn_input.copy()
+        for i in self.hand_idx:
+            if v[i] == 0.0:
+                v[i] = self._mean[i]
         vn = (v - self._mean) / self._std
         # 锚点：示范视频当前播到第几帧模板
         p_anchor = int(np.searchsorted(self.ts, demo_sec, side="right"))

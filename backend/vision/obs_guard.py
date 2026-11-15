@@ -88,6 +88,15 @@ LANDMARK_DEPS = {
                         "left_hip", "right_hip"),
     "r_wrist_forward": ("right_wrist", "left_shoulder", "right_shoulder",
                         "left_hip", "right_hip"),
+    # ---- v3 手部细节（输入主体是手部 21 点，不属于 pose 关键点）----
+    # hand_to_face 需要 pose 的鼻子（面部参考点）与双肩（肩宽尺度）；
+    # grip 纯由手部点算出，pose 侧用**手腕**作依赖代理：手腕不可见时手部
+    # 必然检不出（grip 会是 0.0 未检出哨兵）。手可见但被遮挡检不出的情形
+    # 由手部引擎的哨兵值与对齐器的中性值机制兜住，不归本门控管。
+    "l_hand_to_face": ("nose", "left_shoulder", "right_shoulder"),
+    "r_hand_to_face": ("nose", "left_shoulder", "right_shoulder"),
+    "l_grip": ("left_wrist",),
+    "r_grip": ("right_wrist",),
 }
 
 # 中文名，只为把提示写成"看不到脚踝"而不是"left_ankle 不可见"

@@ -197,7 +197,7 @@ def _dist2(a, b):
 
 def test_feature_dims_are_stable():
     assert feature_dim(SPACE_2D) == 16
-    assert feature_dim(SPACE_3D) == 18
+    assert feature_dim(SPACE_3D) == 22  # v3: 18 身体 + 4 手部细节
 
 
 def test_template_rejects_dimension_mismatch():

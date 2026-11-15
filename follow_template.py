@@ -25,9 +25,10 @@ from backend import database as db
 from backend.repositories import follow_templates as follow_repo
 from backend.repositories import processes as processes_repo
 from backend.vision.pose_engine import PoseEngine
+from backend.vision.hand_engine import HandEngine
 from backend.vision.person_lock import pick_caregiver_index
 from backend.vision.template_matcher import (FEATURE_VERSION, SPACE_3D,
-                                             features_to_vector)
+                                             features_to_vector, fill_hand_missing)
 from backend.vision import feature_guard
 
 SPACE = SPACE_3D  # 机位无关，示范视频与摄像头不同机位也能比对
@@ -57,10 +58,12 @@ def main():
         return
     fps = cap.get(cv2.CAP_PROP_FPS) or 30
     engine = PoseEngine(fps=fps, num_poses=2, min_detection=0.3, min_presence=0.3)
+    hand_engine = HandEngine()
     guard = feature_guard.FeatureGuard(fps=fps)
 
     vectors, ts = [], []
     n_frames = n_locked = n_world = n_gated = 0
+    n_hand_l = n_hand_r = 0
     t0 = time.time()
     fidx = 0
     while True:
@@ -79,11 +82,17 @@ def main():
             continue
         n_locked += 1
         pts2d, pts3d = poses[idx]
+        hands_list = hand_engine.detect_for_poses(frame, [poses[idx]])
+        hands = hands_list[0] if hands_list else {"left": None, "right": None}
+        if hands.get("left"):
+            n_hand_l += 1
+        if hands.get("right"):
+            n_hand_r += 1
         if not pts3d:
             n_world += 1
             fidx += 1
             continue
-        feats = PoseEngine.compute_features_3d(pts3d)
+        feats = PoseEngine.compute_features_3d(pts3d, hands=hands, pts2d=pts2d)
         gate_ok, _why, bad = guard.check(feats, t)
         if not gate_ok:
             n_gated += 1
@@ -97,12 +106,21 @@ def main():
 
     cap.release()
     engine.close()
+    hand_engine.close()
     duration = fidx / fps if fps else 0.0
+
+    # 手部未检出的帧回填有效均值（0.0 是「未检出」哨兵，直接入库会拉偏模板统计）
+    vectors, hand_missing = fill_hand_missing(vectors, SPACE)
 
     print(f"\n共处理 {n_frames} 帧，锁定护理员 {n_locked} 帧 "
           f"({100 * n_locked / max(n_frames, 1):.0f}%)，"
           f"3D 缺帧 {n_world}，失稳修复 {n_gated} 帧，"
+          f"左手检出 {n_hand_l} 右手检出 {n_hand_r}，"
           f"耗时 {time.time() - t0:.0f}s")
+    if hand_missing:
+        print("手部特征缺失回填（按有效帧均值）:")
+        for k, n in hand_missing.items():
+            print(f"  {k}: {n} 帧")
 
     if len(vectors) < 10:
         print("!! 有效姿态帧不足（< 10），请确认视频里护理员全身入镜、"

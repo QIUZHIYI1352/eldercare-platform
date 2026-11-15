@@ -9,6 +9,7 @@ from backend.repositories import follow_templates as follow_repo
 from backend.roles import VIEW_ALL_SESSIONS_ROLES
 from backend.schemas.follow import FollowSessionStart
 from backend.vision.follow_session import manager
+from backend.vision.template_matcher import SPACE_3D, template_compatible
 from .auth_router import current_user
 
 router = APIRouter(prefix="/api/follow", tags=["follow"])
@@ -44,6 +45,15 @@ def start_session(payload: FollowSessionStart, user=Depends(current_user)):
         raise HTTPException(status_code=400, detail="示范模板不存在，请先录制")
     if len(template.get("vectors") or []) < 10:
         raise HTTPException(status_code=400, detail="示范模板姿态帧不足，请重新录制")
+    # 特征空间/版本校验：旧版本模板的特征语义已变（如 v2 无手部维度），
+    # 拿去跟新引擎对齐只会维度不符或凑出假结果，必须明确提示重录。
+    ok, why = template_compatible(
+        {"space": template.get("space"), "version": template.get("version")},
+        SPACE_3D)
+    if not ok:
+        raise HTTPException(
+            status_code=400,
+            detail=f"示范模板与当前识别引擎不兼容（{why}），请用新引擎重新录制该模板")
     try:
         sid = manager.start(payload.source, template, user["id"])
     except Exception:
