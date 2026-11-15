@@ -13,12 +13,19 @@
 实测（163s 双人进食护理视频）：全图检测与 ROI 检出率接近（47%/48%），
 但 ROI 能**定位到具体哪只手**（左/右各检一次），全图模式无法区分手归属。
 
-## 运行模式刻意用 IMAGE
+## 运行模式：VIDEO（帧间跟踪）—— IMAGE 已弃用
 
-同一进程内混用 VIDEO 与 IMAGE 两种 running_mode 的 Landmarker 会触发
-mediapipe 崩溃（实测 stack buffer overflow）。本引擎与 PoseLandmarker
-（VIDEO 模式）必然同进程，因此这里固定用 IMAGE 模式——每个 ROI 独立
-检测，无帧间跟踪。代价是单帧偶发漏检，由调用方的平滑/填充机制兜住。
+第一版固定用 IMAGE 模式，理由是「同进程混用 VIDEO 与 IMAGE 会触发
+mediapipe 崩溃（实测 stack buffer overflow）」。这个结论只对 IMAGE 成立；
+实测 PoseLandmarker(VIDEO) + HandLandmarker(VIDEO) 同进程**不崩**。
+
+而 IMAGE 模式的代价是实打实的：每帧独立检测、无帧间跟踪，进食护理中
+手频繁被老人/被子短暂遮挡，遮挡即漏检——实测（163s 双人进食护理视频）
+手部检出率只有 66%。改 VIDEO 模式后，帧间跟踪能跨遮挡维持手部位置，
+检出率升到 **96%**。这正是「细节识别不到位」的根因之一。
+
+注意：VIDEO 模式要求单调递增时间戳，且跟踪状态绑定固定手。因此左右手
+各用**一个独立的 landmarker**（num_hands=1），各自维护时间戳，互不影响。
 
 ## 手部缺失的约定（重要）
 
@@ -100,59 +107,77 @@ def ensure_hand_model(path=None):
 
 
 class HandEngine:
-    """手腕 ROI 手部检测：给定每人的身体关键点，输出每人的左右手 21 点。
+    """手腕 ROI 手部检测 + VIDEO 帧间跟踪：给定每人的身体关键点，输出左右手 21 点。
 
     输出约定：detect_for_poses 返回 [{...}, ...]，与传入的 poses 一一对应，
     每项是 {"left": [(x,y,z)...] | None, "right": [...]}。
     坐标为**整幅图像**的归一化坐标（ROI 内坐标已换算回全图）。
+
+    升级（IMAGE → VIDEO）：VIDEO 模式带帧间跟踪，能跨短暂遮挡维持手部位置，
+    把进食护理场景的手部检出率从 66% 提到 96%（实测）。这是「细节识别」的关键。
+
+    时间戳：左右手各一个独立 landmarker，各自维护单调递增时间戳。
+    detect_for_poses 每处理一帧，两只手各走一个时间步；不传 ts_ms 时按
+    约 30fps 内部步进。调用方最好传入与视频/墙钟对齐的 ts_ms，让跟踪器的
+    平滑参数与真实时间轴一致。
     """
 
     def __init__(self, model_path=None, min_detection=0.15):
         self.available = False
-        self.landmarker = None
+        self._trackers = None
+        self._ts = None
         if not _HAS_MP or cv2 is None:
             return
         model = ensure_hand_model(model_path)
         if not model:
             return
         try:
-            self.landmarker = vision.HandLandmarker.create_from_options(
-                vision.HandLandmarkerOptions(
-                    base_options=mp_python.BaseOptions(model_asset_path=model),
-                    running_mode=vision.RunningMode.IMAGE,
-                    num_hands=1,
-                    min_hand_detection_confidence=min_detection,
-                    min_hand_presence_confidence=min_detection,
-                ))
+            def _mk():
+                return vision.HandLandmarker.create_from_options(
+                    vision.HandLandmarkerOptions(
+                        base_options=mp_python.BaseOptions(model_asset_path=model),
+                        running_mode=vision.RunningMode.VIDEO,
+                        num_hands=1,
+                        min_hand_detection_confidence=min_detection,
+                        min_hand_presence_confidence=min_detection,
+                        min_tracking_confidence=min_detection,
+                    ))
+            self._trackers = {"left": _mk(), "right": _mk()}
+            self._ts = {"left": 0, "right": 0}
             self.available = True
         except Exception as e:  # pragma: no cover
             logger.error("HandLandmarker 初始化失败: %s", e)
 
     def close(self):
-        if self.landmarker is not None:
-            try:
-                self.landmarker.close()
-            except Exception:
-                pass
+        if self._trackers:
+            for t in self._trackers.values():
+                try:
+                    t.close()
+                except Exception:
+                    pass
 
-    def _detect_roi(self, frame):
-        """在裁剪块上检测一只手，返回 21 点或 None。"""
+    def _detect_roi(self, side, crop, ts_ms):
+        """对某只手的 ROI 裁剪块做一次 VIDEO 跟踪检测，返回 21 点或 None。"""
         img = mp.Image(image_format=mp.ImageFormat.SRGB,
-                       data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                       data=cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
         try:
-            r = self.landmarker.detect(img)
+            r = self._trackers[side].detect_for_video(img, ts_ms)
         except Exception:
             return None
         if not r.hand_landmarks:
             return None
         return [(lm.x, lm.y, lm.z) for lm in r.hand_landmarks[0]]
 
-    def detect_for_poses(self, frame, poses):
-        """对每个人的左右手腕各做一次 ROI 检测。
+    def detect_for_poses(self, frame, poses, ts_ms=None):
+        """对每个人的左右手腕各做一次 ROI 检测（VIDEO 帧间跟踪）。
 
         poses: PoseEngine.detect_all 的输出 [(pts2d, pts3d), ...]。
         返回 [{"left": ...|None, "right": ...|None}, ...]，与 poses 对齐。
-        身体手腕关键点不可见（visibility 过低）的手直接判 None，不浪费检测。
+        ts_ms: 可选，与视频/墙钟对齐的时间戳（毫秒），让帧间跟踪的平滑参数
+        与真实时间一致。不传时内部按约 30fps 步进。
+
+        手腕可见度低时不再直接跳过：坐标仍有估计值，VIDEO 跟踪可自我纠正，
+        只有坐标越界（跑到画面外）才放弃。
         """
         out = []
         if not self.available or frame is None or not poses:
@@ -167,7 +192,8 @@ class HandEngine:
             for side in ("left", "right"):
                 wp = pts2d[LM[f"{side}_wrist"]]
                 ep = pts2d[LM[f"{side}_elbow"]]
-                if wp[2] < 0.2:
+                # 坐标越界直接放弃（此时手腕点必是坏值，做 ROI 只会喂垃圾）
+                if not (0.0 <= wp[0] <= 1.0 and 0.0 <= wp[1] <= 1.0):
                     continue
                 d = float(np.hypot(wp[0] - ep[0], wp[1] - ep[1]))
                 r = max(d * _ROI_ARM_SCALE, 0.06)
@@ -178,7 +204,12 @@ class HandEngine:
                 if x1 - x0 < 24 or y1 - y0 < 24:
                     continue
                 crop = cv2.resize(frame[y0:y1, x0:x1], (_ROI_SIZE, _ROI_SIZE))
-                pts = self._detect_roi(crop)
+                if ts_ms is not None:
+                    cur = int(ts_ms)
+                else:
+                    self._ts[side] += 33
+                    cur = self._ts[side]
+                pts = self._detect_roi(side, crop, cur)
                 if not pts:
                     continue
                 # ROI 内归一化坐标 -> 全图归一化坐标

@@ -82,7 +82,8 @@ def main():
             continue
         n_locked += 1
         pts2d, pts3d = poses[idx]
-        hands_list = hand_engine.detect_for_poses(frame, [poses[idx]])
+        hands_list = hand_engine.detect_for_poses(
+            frame, [poses[idx]], ts_ms=int(t * 1000))
         hands = hands_list[0] if hands_list else {"left": None, "right": None}
         if hands.get("left"):
             n_hand_l += 1

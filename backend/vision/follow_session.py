@@ -170,7 +170,8 @@ class FollowSession:
             pts2d, pts3d = poses[idx]
             engine.draw(frame, pts2d)
             # 手部细节：ROI 检测 + 骨架叠加（进食护理的拿勺/喂饭/擦嘴在此可见）
-            hands_list = hand_engine.detect_for_poses(frame, [poses[idx]])
+            hands_list = hand_engine.detect_for_poses(
+                frame, [poses[idx]], ts_ms=int(fidx * 1000 / cap.fps))
             hands = hands_list[0] if hands_list else {"left": None, "right": None}
             draw_hands(frame, hands)
             self._publish_jpeg(frame)
