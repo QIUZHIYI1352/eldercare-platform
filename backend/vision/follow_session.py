@@ -67,6 +67,7 @@ class FollowSession:
             "locked": False, "lock_mode": None, "off_screen": 0,
             "n_scored": 0, "n_locked": 0, "n_gated": 0,
             "unstable_frames": 0, "hands_seen": False,
+            "pose_now": None,
         }
 
     def start(self):
@@ -115,6 +116,28 @@ class FollowSession:
         if len(poses) == 1:
             return 0, "single"
         return None, None
+
+    @staticmethod
+    def _pose_now(pts2d):
+        """把当前帧的 2D 关键点压成人类可读的姿态读数（用于「识别到我了」反馈）。
+
+        与对齐用的 3D 特征空间无关：这里刻意用 2D 图像空间特征，语义直观
+        （躯干前倾角度、手相对肩的高度、肘角），并带上关键点可见度，供前端
+        显示「系统读到你的姿态了」，同时提示半身入镜（可见度低）的问题。
+        """
+        if not pts2d or len(pts2d) < 33:
+            return None
+        f = PoseEngine.compute_features(pts2d)
+        if not f:
+            return None
+        return {
+            "trunk": round(f.get("trunk_inclination", 0.0), 1),
+            "l_hand": round(f.get("hand_height_left", 0.0), 2),
+            "r_hand": round(f.get("hand_height_right", 0.0), 2),
+            "l_elbow": int(round(f.get("left_elbow_angle", 0.0))),
+            "r_elbow": int(round(f.get("right_elbow_angle", 0.0))),
+            "vis": int(round(f.get("visibility", 0.0) * 100)),
+        }
 
     def _run(self):
         try:
@@ -175,10 +198,13 @@ class FollowSession:
             hands = hands_list[0] if hands_list else {"left": None, "right": None}
             draw_hands(frame, hands)
             self._publish_jpeg(frame)
+            # 实时姿态读数：与「跟示范像不像」解耦，先让用户确认「识别到我本人」。
+            pose_now = self._pose_now(pts2d)
 
             if not pts3d:
-                # 3D 关键点拿不到：这一帧不做对齐，但画面照常推
-                self._set_state(locked=True, lock_mode=lock_mode, off_screen=0)
+                # 3D 关键点拿不到：这一帧不做对齐，但画面照常推、姿态照常读
+                self._set_state(locked=True, lock_mode=lock_mode, off_screen=0,
+                                pose_now=pose_now)
                 continue
 
             feats = PoseEngine.compute_features_3d(pts3d, hands=hands, pts2d=pts2d)
@@ -202,6 +228,7 @@ class FollowSession:
                 n_scored=self.aligner.n_scored, n_locked=n_locked,
                 n_gated=n_gated, unstable_frames=self._guard.gated,
                 hands_seen=bool(hands.get("left") or hands.get("right")),
+                pose_now=pose_now,
             )
 
         cap.release()

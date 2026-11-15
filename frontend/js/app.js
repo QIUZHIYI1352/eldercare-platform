@@ -940,21 +940,35 @@ const App = {
     }
     const should = document.getElementById("fl-should");
     if (should) {
-      should.textContent = (s.locked ? (s.progress_sec != null ? s.progress_sec + "s" : "--") : "未检测到人");
+      should.textContent = (s.locked ? "已识别 · 跟踪中" : "未检测到人");
     }
     const demo = document.getElementById("fl-demo");
     const demoTime = document.getElementById("fl-demo-time");
     if (demoTime && demo && demo.duration) demoTime.textContent = demo.currentTime.toFixed(0) + "s";
     const hint = document.getElementById("fl-hint");
     if (hint) {
+      if (!s.locked) {
+        hint.innerHTML = `<span style="color:#ef4444">● 未检测到人，请站到镜头前（全身入镜、光线充足）</span>`;
+        return;
+      }
+      // 已锁定：先明确「识别到你本人」，再单独报「跟示范像不像」。
+      const p = s.pose_now || null;
+      let poseStr = "";
+      if (p) {
+        const hd = (v) => (v < -0.3 ? "肩上" : v < 0.3 ? "与肩平" : "肩下");
+        poseStr = `躯干前倾 ${p.trunk}° · 左手${hd(p.l_hand)} · 右手${hd(p.r_hand)} · 左肘 ${p.l_elbow}° · 右肘 ${p.r_elbow}°`;
+        if (p.vis < 50) poseStr += ` · <span style="color:#f59e0b">可见度 ${p.vis}%（全身没入镜，站远一点更准）</span>`;
+      }
       const sim = s.sim || 0;
-      let msg, cls = "var(--muted)";
-      if (!s.locked) { msg = "未检测到护理员，请站到镜头前（全身入镜，穿深色衣服更易识别）"; cls = "var(--danger, #ef4444)"; }
-      else if (sim >= 0.7) { msg = "动作到位，继续保持！"; cls = "#22c55e"; }
-      else if (sim >= 0.4) { msg = "动作与示范有偏差，注意调整姿态"; cls = "#f59e0b"; }
-      else { msg = "动作偏差较大，请对照示范视频调整"; cls = "#ef4444"; }
-      hint.innerHTML = `<span style="color:${cls}">● ${msg}</span>
-        <span style="margin-left:12px;color:var(--muted)">当前相似度 ${Math.round(sim * 100)}% · 已对齐 ${s.n_scored || 0} 帧</span>`;
+      let simMsg, simCls;
+      if (sim >= 0.7) { simMsg = "跟示范很接近"; simCls = "#22c55e"; }
+      else if (sim >= 0.4) { simMsg = "跟示范有点差距"; simCls = "#f59e0b"; }
+      else { simMsg = "跟示范差距较大"; simCls = "#ef4444"; }
+      hint.innerHTML =
+        `<div style="margin-bottom:4px"><span style="color:#22c55e">● 已识别到你，骨架实时跟踪中</span></div>` +
+        (poseStr ? `<div style="margin-bottom:4px;color:var(--muted)">${poseStr}</div>` : "") +
+        `<div><span style="color:${simCls}">与示范相似度 ${Math.round(sim * 100)}%</span>` +
+        `<span style="margin-left:12px;color:var(--muted)">· 已对齐 ${s.n_scored || 0} 帧 · ${simMsg}</span></div>`;
     }
   },
 
