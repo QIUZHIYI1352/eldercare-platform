@@ -174,12 +174,20 @@ def resolve_space(space=None):
 def _valid_joint_names():
     """可用关节名集合。
 
-    用一个"标准人形"取一遍特征，键就是全部可用关节名。
+    规则型动作的 conditions 现在**混合了 2D 与 3D 关节名**：角度类动作
+    （下蹲/弯腰/站立）用 3D 机位无关名（l_knee_angle、trunk_vs_leg_angle…），
+    手部/距离类动作仍用 2D 名（hand_height_left、hands_distance…）。
+    因此这里要把两个空间的特征键**并集**起来，否则 3D 名会被误报成
+    「不存在的关节名」（静默失效告警误伤）。
+    用一个"标准人形"取两遍特征（2D 与 3D），键的并集即全部可用关节名。
     失败时返回 None（调用方据此跳过这项检查）——不能因为算不出参考特征
     就让整个匹配器构建失败，那是把可选的诊断变成了硬依赖。
     """
     try:
-        return set(PoseEngine.compute_features([(0.5, 0.5, 1.0)] * 33).keys())
+        names = set(PoseEngine.compute_features([(0.5, 0.5, 1.0)] * 33).keys())
+        names |= set(PoseEngine.compute_features_3d(
+            [(0.0, 0.0, 0.0)] * 33).keys())
+        return names
     except Exception:
         logger.debug("取可用关节名失败，跳过规则关节名检查", exc_info=True)
         return None

@@ -28,15 +28,20 @@ def seed():
     # ---- 动作模板（仅当动作表为空时初始化，避免覆盖用户自定义）----
     if db.query_one("SELECT COUNT(*) AS c FROM actions")["c"] == 0:
         action_defs = [
+            # 角度类动作改用 3D 机位无关特征（trunk_vs_leg_angle / l_knee_angle），
+            # 根治「远景示范 vs 近景摄像头」的阈值漂移；手部/距离类动作仍用 2D
+            # 特征（见 monitor_session 规则判定处对两套特征的合并）。
+            # 阈值按示范视频实测保守取值：站立 trunk_vs_leg≈134，前倾≈75，坐姿<40；
+            # 下蹲膝角中位 72~76、站立 138~150。
             ("站立准备", "通用", "身体直立，躯干接近垂直",
-             [{"joint": "trunk_inclination", "op": "<=", "value": 20}], 0.5),
+             [{"joint": "trunk_vs_leg_angle", "op": ">=", "value": 130}], 0.5),
             ("弯腰操作", "通用", "躯干前倾，靠近老人/床面",
-             [{"joint": "trunk_inclination", "op": ">=", "value": 30}], 0.5),
+             [{"joint": "trunk_vs_leg_angle", "op": "<=", "value": 110}], 0.5),
             ("深弯腰低位操作", "通用", "大幅前倾，进行低位护理操作",
-             [{"joint": "trunk_inclination", "op": ">=", "value": 55}], 0.5),
+             [{"joint": "trunk_vs_leg_angle", "op": "<=", "value": 70}], 0.5),
             ("屈膝下蹲", "通用", "双膝弯曲下蹲调整重心",
-             [{"joint": "left_knee_angle", "op": "<=", "value": 110},
-              {"joint": "right_knee_angle", "op": "<=", "value": 110}], 0.5),
+             [{"joint": "l_knee_angle", "op": "<=", "value": 95},
+              {"joint": "r_knee_angle", "op": "<=", "value": 95}], 0.5),
             ("双臂抬起", "通用", "双臂抬高过肩，扶持或操作",
              [{"joint": "hand_height_left", "op": "<=", "value": -0.1},
               {"joint": "hand_height_right", "op": "<=", "value": -0.1}], 0.5),

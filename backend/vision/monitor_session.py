@@ -463,7 +463,14 @@ class MonitorSession:
                     # 规则型另作处理：条件是**瞬时阈值**，拿外推值去凑可能凭空
                     # 报出一个动作（误报）。所以失稳帧干脆不参与规则判定——
                     # 漏掉一帧的代价被"中断容差"吸收，见 action_recognizer。
-                    active = recognizer.update(feats2d, self.rule_actions)
+                    # 规则关节名混合了 3D（角度类，机位无关）与 2D（手部/距离类），
+                    # 因此合并两套特征再判定：3D 角度优先、2D 同名覆盖（hands_distance
+                    # 保持 2D 语义）。这样「远景示范 vs 近景摄像头」不再让角度阈值漂移。
+                    feats3d = (PoseEngine.compute_features_3d(pts3d)
+                               if pts3d else {})
+                    rule_feats = dict(feats3d)
+                    rule_feats.update(feats2d)
+                    active = recognizer.update(rule_feats, self.rule_actions)
                 if space_ok:
                     miss = missing_keys(features, self.space)
                     if miss:

@@ -43,13 +43,13 @@ def torso_brightness(frame, pts):
 
 
 def pick_caregiver(frame, poses):
-    """从多姿态里选躯干颜色最深的（护理员）；没深色人则返回 None。"""
+    """从多姿态里选躯干颜色最深的（护理员）；没深色人则返回索引（None 表示无）。"""
     best, best_b = None, 1e9
-    for pts2d, _pts3d in poses:
+    for i, (pts2d, _pts3d) in enumerate(poses):
         b = torso_brightness(frame, pts2d)
         if b is not None and b < best_b:
             best_b = b
-            best = pts2d
+            best = i
     return best if (best is not None and best_b < DARK_THRESHOLD) else None
 
 
@@ -111,14 +111,19 @@ def main():
         n_frames += 1
         t = fidx / fps
         poses = engine.detect_all(frame)
-        pts = pick_caregiver(frame, poses)
-        if pts is None:
+        idx = pick_caregiver(frame, poses)
+        if idx is None:
             # 没锁定护理员（不在画面/被遮挡）：保持上一帧状态，避免动作碎片化
             now_active = active_prev
         else:
             n_locked += 1
-            f = PoseEngine.compute_features(pts)
-            gate_ok, _why, bad = guard.check(f, t)
+            pts2d, pts3d = poses[idx]
+            # 规则关节名混合 3D（角度类）与 2D（手部/距离类），合并两套特征
+            f3d = PoseEngine.compute_features_3d(pts3d) if pts3d else {}
+            f2d = PoseEngine.compute_features(pts2d)
+            f = dict(f3d)
+            f.update(f2d)
+            gate_ok, _why, bad = guard.check(f2d, t)
             if gate_ok:
                 now_active = set(recognizer.update(f, templates, now_ts=t))
             else:
