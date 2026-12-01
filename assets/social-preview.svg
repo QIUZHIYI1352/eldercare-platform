@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-label="智慧实训规范平台 社交预览">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d2740"/>
+      <stop offset="0.55" stop-color="#123a5c"/>
+      <stop offset="1" stop-color="#0e5b74"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#2fb4d6" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#2fb4d6" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <g font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <circle cx="980" cy="320" r="300" fill="url(#glow)"/>
+
+  <!-- 左侧文字 -->
+  <text x="84" y="176" font-size="56" font-weight="700" fill="#ffffff">智慧实训规范平台</text>
+  <text x="86" y="228" font-size="25" fill="#8fd3ec">养老护理 · 动作识别 · 漏步提醒</text>
+
+  <g font-size="21" fill="#d6e9f4">
+    <text x="88" y="322">逐步骤比对标准流程，当场提示哪一步漏了</text>
+    <text x="88" y="370">规则 / DTW 序列 / 状态机 三类动作判定引擎</text>
+    <text x="88" y="418">只存骨骼关键点、不落盘视频，隐私优先</text>
+  </g>
+
+  <rect x="84" y="470" width="470" height="1.5" fill="#2f6f8f"/>
+
+  <text x="84" y="524" font-size="20" fill="#9fc4d8">FastAPI · MediaPipe Pose · MySQL · 原生前端</text>
+
+  <!-- 右侧：弯腰伸手的简化骨骼图 -->
+  <circle cx="1035" cy="279" r="28" fill="none" stroke="#ffd166" stroke-width="6"/>
+  <g stroke="#7fd4ff" stroke-width="9" stroke-linecap="round" fill="none">
+    <line x1="1012" y1="306" x2="1035" y2="279"/>
+    <line x1="1012" y1="306" x2="930" y2="404"/>
+    <line x1="930" y1="404" x2="900" y2="504"/>
+    <line x1="900" y1="504" x2="888" y2="576"/>
+    <line x1="1012" y1="306" x2="1076" y2="372"/>
+    <line x1="1076" y1="372" x2="1140" y2="398"/>
+    <line x1="1012" y1="306" x2="1060" y2="360"/>
+    <line x1="1060" y1="360" x2="1112" y2="330"/>
+  </g>
+  <g fill="#ffd166">
+    <circle cx="1012" cy="306" r="8"/>
+    <circle cx="930" cy="404" r="8"/>
+    <circle cx="900" cy="504" r="8"/>
+    <circle cx="888" cy="576" r="8"/>
+    <circle cx="1076" cy="372" r="8"/>
+    <circle cx="1140" cy="398" r="8"/>
+    <circle cx="1060" cy="360" r="8"/>
+    <circle cx="1112" cy="330" r="8"/>
+  </g>
+
+  <!-- 右下角仓库地址 -->
+  <text x="1196" y="612" font-size="19" fill="#8fd3ec" text-anchor="end">github.com/QIUZHIYI1352/eldercare-platform</text>
+  </g>
+</svg>
