@@ -1,50 +1,48 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="340" viewBox="0 0 1000 340" role="img" aria-label="智慧实训平台动作识别链路">
   <defs>
-    <style>
-      .t { font-family: system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif; }
-    </style>
     <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
       <path d="M0,0 L10,5 L0,10 z" fill="#8fb3cc"/>
     </marker>
   </defs>
 
+  <g font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
   <rect x="0" y="0" width="1000" height="340" rx="14" fill="#ffffff"/>
   <rect x="0.5" y="0.5" width="999" height="339" rx="14" fill="none" stroke="#e3edf4"/>
 
-  <text class="t" x="32" y="48" font-size="21" font-weight="700" fill="#0f2b46">智慧实训规范平台 · 动作识别链路</text>
-  <text class="t" x="32" y="70" font-size="12.5" fill="#6b8299">摄像头看护理员做操作 → 逐步骤比对标准流程 → 当场提示哪一步漏了</text>
+  <text x="32" y="48" font-size="21" font-weight="700" fill="#0f2b46">智慧实训规范平台 · 动作识别链路</text>
+  <text x="32" y="70" font-size="12.5" fill="#6b8299">摄像头看护理员做操作 → 逐步骤比对标准流程 → 当场提示哪一步漏了</text>
 
   <!-- 卡片 1：视频源 -->
   <rect x="32" y="88" width="168" height="180" rx="10" fill="#f7fafc" stroke="#d5e3ee"/>
-  <text class="t" x="48" y="114" font-size="14.5" font-weight="700" fill="#17608f">视频源</text>
-  <text class="t" x="48" y="144" font-size="12.5" fill="#33475b">USB 摄像头</text>
-  <text class="t" x="48" y="170" font-size="12.5" fill="#33475b">RTSP / HTTP</text>
-  <text class="t" x="48" y="196" font-size="12.5" fill="#33475b">手机当摄像头</text>
-  <text class="t" x="48" y="222" font-size="12.5" fill="#33475b">本地视频文件</text>
+  <text x="48" y="114" font-size="14.5" font-weight="700" fill="#17608f">视频源</text>
+  <text x="48" y="144" font-size="12.5" fill="#33475b">USB 摄像头</text>
+  <text x="48" y="170" font-size="12.5" fill="#33475b">RTSP / HTTP</text>
+  <text x="48" y="196" font-size="12.5" fill="#33475b">手机当摄像头</text>
+  <text x="48" y="222" font-size="12.5" fill="#33475b">本地视频文件</text>
 
   <!-- 卡片 2：骨骼提取 -->
   <rect x="226" y="88" width="186" height="180" rx="10" fill="#f7fafc" stroke="#d5e3ee"/>
-  <text class="t" x="242" y="114" font-size="14.5" font-weight="700" fill="#17608f">骨骼提取</text>
-  <text class="t" x="242" y="144" font-size="12.5" fill="#33475b">MediaPipe Pose</text>
-  <text class="t" x="242" y="170" font-size="12.5" fill="#33475b">33 个关键点</text>
-  <text class="t" x="242" y="196" font-size="12.5" fill="#33475b">2D 图像特征</text>
-  <text class="t" x="242" y="222" font-size="12.5" fill="#33475b">3D 机位无关特征</text>
+  <text x="242" y="114" font-size="14.5" font-weight="700" fill="#17608f">骨骼提取</text>
+  <text x="242" y="144" font-size="12.5" fill="#33475b">MediaPipe Pose</text>
+  <text x="242" y="170" font-size="12.5" fill="#33475b">33 个关键点</text>
+  <text x="242" y="196" font-size="12.5" fill="#33475b">2D 图像特征</text>
+  <text x="242" y="222" font-size="12.5" fill="#33475b">3D 机位无关特征</text>
 
   <!-- 卡片 3：三类动作判定 -->
   <rect x="438" y="88" width="266" height="180" rx="10" fill="#f2f8fc" stroke="#bcd8ea"/>
-  <text class="t" x="454" y="114" font-size="14.5" font-weight="700" fill="#17608f">三类动作判定</text>
-  <text class="t" x="454" y="144" font-size="12.5" fill="#33475b">规则：关节角 + 持续时长</text>
-  <text class="t" x="454" y="170" font-size="12.5" fill="#33475b">序列：DTW 骨骼模板</text>
-  <text class="t" x="454" y="196" font-size="12.5" fill="#33475b">状态机：双人交互</text>
-  <text class="t" x="454" y="216" font-size="11.5" fill="#6b8299">（扶起 / 协助转移）</text>
+  <text x="454" y="114" font-size="14.5" font-weight="700" fill="#17608f">三类动作判定</text>
+  <text x="454" y="144" font-size="12.5" fill="#33475b">规则：关节角 + 持续时长</text>
+  <text x="454" y="170" font-size="12.5" fill="#33475b">序列：DTW 骨骼模板</text>
+  <text x="454" y="196" font-size="12.5" fill="#33475b">状态机：双人交互</text>
+  <text x="454" y="216" font-size="11.5" fill="#6b8299">（扶起 / 协助转移）</text>
 
   <!-- 卡片 4：步骤比对 -->
   <rect x="730" y="88" width="238" height="180" rx="10" fill="#f7fafc" stroke="#d5e3ee"/>
-  <text class="t" x="746" y="114" font-size="14.5" font-weight="700" fill="#17608f">步骤比对</text>
-  <text class="t" x="746" y="144" font-size="12.5" fill="#33475b">LCS 顺序匹配</text>
-  <text class="t" x="746" y="170" font-size="12.5" fill="#33475b">已完成 / 当前</text>
-  <text class="t" x="746" y="196" font-size="12.5" fill="#33475b">漏步提醒</text>
-  <text class="t" x="746" y="222" font-size="12.5" fill="#33475b">培训得分</text>
+  <text x="746" y="114" font-size="14.5" font-weight="700" fill="#17608f">步骤比对</text>
+  <text x="746" y="144" font-size="12.5" fill="#33475b">LCS 顺序匹配</text>
+  <text x="746" y="170" font-size="12.5" fill="#33475b">已完成 / 当前</text>
+  <text x="746" y="196" font-size="12.5" fill="#33475b">漏步提醒</text>
+  <text x="746" y="222" font-size="12.5" fill="#33475b">培训得分</text>
 
   <!-- 箭头 -->
   <line x1="202" y1="178" x2="222" y2="178" stroke="#8fb3cc" stroke-width="2" marker-end="url(#ar)"/>
@@ -53,5 +51,6 @@
 
   <!-- 底部注释 -->
   <rect x="32" y="288" width="936" height="34" rx="8" fill="#f4f9f4" stroke="#d6ead6"/>
-  <text class="t" x="48" y="310" font-size="12.5" fill="#3d6b3d">隐私设计：只保存骨骼关键点，默认不落盘原始视频；数据本地处理，不出外网</text>
+  <text x="48" y="310" font-size="12.5" fill="#3d6b3d">隐私设计：只保存骨骼关键点，默认不落盘原始视频；数据本地处理，不出外网</text>
+  </g>
 </svg>
