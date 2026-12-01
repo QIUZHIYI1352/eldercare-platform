@@ -333,3 +333,38 @@ def test_log_可以指定级别与_logger(caplog):
     assert plan.warnings()
     assert len(caplog.records) == len(plan.warnings())
     assert all(r.levelno == logging.INFO for r in caplog.records)
+
+
+# --------------------------------------------------------------- 5. 状态机动作
+
+def _state_machine(aid, name, states=None):
+    return {"id": aid, "name": name, "template_type": "state_machine",
+            "template_data": {"states": states if states is not None else []}}
+
+
+def test_状态机动作进_state_actions():
+    """state_machine 类型不进 rule/seq，也不被静默当作空规则，而是进 state_actions。"""
+    lift = [{"name": "接触", "conditions": [
+        {"joint": "hand_to_torso", "op": "<=", "value": 0.6},
+        {"joint": "elder_present", "op": "==", "value": 1}], "min_hold": 0.2}]
+    actions = [_rule("r1", "规则"), _state_machine("sm1", "扶起", lift)]
+    plan = matcher_registry.build(actions, "2d", check_joints=False)
+    assert [a["id"] for a in plan.rule_actions] == ["r1"]
+    assert plan.seq_matchers == {}
+    assert [a["id"] for a in plan.state_actions] == ["sm1"]
+    assert plan.skipped == []
+
+
+def test_状态机缺_states_被跳过并说明原因():
+    actions = [_state_machine("sm1", "扶起", None)]
+    plan = matcher_registry.build(actions, "2d", check_joints=False)
+    assert plan.state_actions == []
+    assert plan.skipped and "states" in plan.skipped[0][1]
+
+
+def test_状态机引用老人侧特征缺_presence_会告警():
+    lift = [{"name": "发力", "conditions": [
+        {"joint": "elder_trunk_lean", "op": "<=", "value": 45}], "min_hold": 0.2}]
+    actions = [_state_machine("sm1", "扶起", lift)]
+    plan = matcher_registry.build(actions, "2d", check_joints=False)
+    assert any("elder_present" in w for w in plan.warnings())

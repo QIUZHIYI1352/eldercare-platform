@@ -30,9 +30,12 @@ from backend.vision.pose_engine import PoseEngine, DEFAULT_RUNNING_MODE
 from backend.vision.action_recognizer import ActionRecognizer
 from backend.vision.sequence_matcher import match_sequence
 from backend.vision.template_matcher import features_to_vector, missing_keys
+from backend.vision.state_machine import StateMachineRecognizer
+from backend.vision.person_lock import pick_pair
 from backend.vision.video_source import VideoSource
 from backend.vision import frame_norm
 from backend.vision import feature_guard
+from backend.vision import interaction_features
 from backend.vision import matcher_registry
 from backend.vision import obs_guard
 
@@ -128,9 +131,14 @@ def main():
         return
     action_map = {a["id"]: a for a in actions}
     space = matcher_registry.resolve_space()
-    rule_actions, seq_matchers = build_matchers(actions, space)
+    plan = matcher_registry.build(actions, space)
+    plan.log()
+    rule_actions = plan.rule_actions
+    seq_matchers = plan.seq_matchers
+    state_actions = plan.state_actions
+    sm = StateMachineRecognizer()
     print(f"动作模板: {len(rule_actions)} 个规则型, {len(seq_matchers)} 个序列型"
-          f"（特征空间 FEATURE_SPACE={space}）")
+          f", {len(state_actions)} 个状态机型（特征空间 FEATURE_SPACE={space}）")
 
     processes = load_processes()
     proc = pick_process(processes, args.process, args.process_id)
@@ -149,7 +157,10 @@ def main():
         print(f"无法打开视频源: {source}")
         return
     # 用源的真实帧率初始化（VIDEO 模式据此生成帧间时间戳）
-    engine = PoseEngine(fps=cap.fps)
+    # 状态机动作（扶起/转移）需双人同框：开 num_poses=2 用 detect_all + pick_pair 锁人；
+    # 否则保持单人数检测，零额外开销。
+    need_pair = bool(state_actions)
+    engine = PoseEngine(fps=cap.fps, num_poses=2 if need_pair else 1)
     # 失稳帧门控：单帧变化量上限要用 dt 换算，因此按源的真实帧率建
     guard = feature_guard.FeatureGuard(fps=cap.fps)
 
@@ -193,7 +204,20 @@ def main():
         if source.isdigit():
             frame = cv2.flip(frame, 1)
 
-        ok_pose, pts, pts3d = engine.detect(frame)
+        if need_pair:
+            # 双人同框：锁护理员（深色衣服）+ 老人（最浅色）
+            poses = engine.detect_all(frame)
+            cidx, eidx = pick_pair(frame, poses)
+            if cidx is None:
+                ok_pose, pts, pts3d = False, [], []
+                elderly_pts2d = None
+            else:
+                pts, pts3d = poses[cidx]
+                ok_pose = bool(pts) and len(pts) >= 33
+                elderly_pts2d = poses[eidx][0] if eidx is not None else None
+        else:
+            ok_pose, pts, pts3d = engine.detect(frame)
+            elderly_pts2d = None
         active = []          # 当前激活的 rule 动作 id
         gate_ok = True
         vis = {}
@@ -225,6 +249,21 @@ def main():
             # 1) 规则型动作：失稳帧跳过（瞬时阈值 + 外推值可能凭空造出动作）
             if gate_ok:
                 active = recognizer.update(feats2d, rule_actions)
+                # 状态机动作（扶起/转移）：护理员身姿特征 + 双人交互特征。
+                # 老人不在画面时交互特征取安全哨兵，状态机卡在「接触」之前，
+                # 单人弯腰的误报在结构上被排除。
+                if state_actions:
+                    feats3d_sm = (PoseEngine.compute_features_3d(pts3d)
+                                  if pts3d else {})
+                    pair = interaction_features.compute_pair_features(
+                        pts, elderly_pts2d)
+                    sm_feats = dict(feats3d_sm)
+                    sm_feats.update(feats2d)
+                    sm_feats.update(pair)
+                    for aid in sm.update(sm_feats, state_actions,
+                                         now_ts=time.time()):
+                        detected_seq.append(aid)
+                        print(f"  ✓ [状态机] 识别到动作: {action_map[aid]['name']}")
             # 2) 序列型动作（DTW）：失稳帧也用修复后的特征，保持序列连续
             if space_ok:
                 miss = missing_keys(features, space)

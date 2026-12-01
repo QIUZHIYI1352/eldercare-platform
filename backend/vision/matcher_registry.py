@@ -31,8 +31,10 @@
 """
 import logging
 
+from backend.vision import interaction_features
 from backend.vision.action_recognizer import unknown_joints
 from backend.vision.pose_engine import PoseEngine, DEFAULT_RUNNING_MODE
+from backend.vision.state_machine import validate_state_spec
 from backend.vision.template_matcher import TemplateMatcher, template_compatible
 
 logger = logging.getLogger(__name__)
@@ -84,13 +86,16 @@ class MatchPlan:
     """
 
     def __init__(self, rule_actions, seq_matchers, skipped, space,
-                 engine_mode, valid_joints=None):
+                 engine_mode, valid_joints=None, state_actions=None):
         self.rule_actions = rule_actions
         self.seq_matchers = seq_matchers
         self.skipped = skipped
         self.space = space
         self.engine_mode = engine_mode
         self.valid_joints = valid_joints
+        # 状态机动作（template_type="state_machine"）：{id, name, states}。
+        # 用关键字/末位参数传入，保持前 6 个位置参数的既有调用不变。
+        self.state_actions = state_actions or []
 
     def __iter__(self):
         """让 `rule, seq = plan` 这种既有解包写法继续可用。"""
@@ -141,6 +146,13 @@ class MatchPlan:
             for name, miss in bad:
                 out.append(f"    - {name}：{', '.join(miss)}")
             out.append(f"    可用关节名：{', '.join(sorted(self.valid_joints))}")
+        for a in self.state_actions:
+            warns = validate_state_spec(
+                a.get("states") or [], self.valid_joints,
+                interaction_features.ELDER_SIDE_KEYS)
+            if warns:
+                out.append(f"  [状态机告警] 「{a.get('name') or a.get('id')}」：")
+                out.extend(f"    - {w}" for w in warns)
         return out
 
     def log(self, logger_=None, level=logging.WARNING):
@@ -187,10 +199,35 @@ def _valid_joint_names():
         names = set(PoseEngine.compute_features([(0.5, 0.5, 1.0)] * 33).keys())
         names |= set(PoseEngine.compute_features_3d(
             [(0.0, 0.0, 0.0)] * 33).keys())
+        # 双人交互特征（手到老人躯干距离、老人躯干角等）也纳入可用关节名，
+        # 否则状态机/规则引用它们会被误报成「不存在的关节名」。
+        names |= set(interaction_features.FEATURE_NAMES)
         return names
     except Exception:
         logger.debug("取可用关节名失败，跳过规则关节名检查", exc_info=True)
         return None
+
+
+def _parse_states(action):
+    """把状态机动作的 template_data.states 规范成 [{name, conditions, min_hold}]。
+
+    对非 dict 的状态或缺失字段做保守丢弃/回填（min_hold 缺省 0），
+    由 `validate_state_spec` 在构建期把「写错就静默失效」的问题喊出来。
+    """
+    td = action.get("template_data") or {}
+    if not isinstance(td, dict):
+        return []
+    raw = td.get("states") or []
+    out = []
+    for s in raw:
+        if not isinstance(s, dict):
+            continue
+        out.append({
+            "name": s.get("name") or "状态",
+            "conditions": s.get("conditions") or [],
+            "min_hold": float(s.get("min_hold") or 0.0),
+        })
+    return out
 
 
 def build(actions, space, engine_mode=DEFAULT_RUNNING_MODE, check_joints=True):
@@ -208,7 +245,7 @@ def build(actions, space, engine_mode=DEFAULT_RUNNING_MODE, check_joints=True):
     匹配结果（那等于误报）。
     注意：必须同时比对 space 与 version，只比 space 挡不住语义变更。
     """
-    rule, seq, skipped = [], {}, []
+    rule, seq, skipped, state = [], {}, [], []
     for a in actions:
         if a.get("template_type") == "sequence":
             td = a.get("template_data") or {}
@@ -231,7 +268,16 @@ def build(actions, space, engine_mode=DEFAULT_RUNNING_MODE, check_joints=True):
                     exclude=td.get("excluded_dims") or ())
             except ValueError as e:
                 skipped.append((a.get("name") or a.get("id"), str(e)))
+        elif a.get("template_type") == "state_machine":
+            states = _parse_states(a)
+            if not states:
+                skipped.append((a.get("name") or a.get("id"),
+                                "状态机缺少 states 定义"))
+                continue
+            state.append({"id": a["id"], "name": a.get("name") or a["id"],
+                          "states": states})
         else:
             rule.append(a)
     return MatchPlan(rule, seq, skipped, space, engine_mode,
-                     _valid_joint_names() if check_joints else None)
+                     _valid_joint_names() if check_joints else None,
+                     state_actions=state)

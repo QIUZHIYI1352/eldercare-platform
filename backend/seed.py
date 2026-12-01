@@ -178,6 +178,42 @@ def seed():
         "UPDATE actions SET template_type = 'rule' "
         "WHERE template_type IS NULL OR template_type = ''")
 
+    # ---- 扶起老人（协助坐起）：状态机动作（幂等录入，按名查重）----
+    # 判定标准草案见 docs/协助转移与扶起操作-判定标准.md。与 rule/sequence 不同，
+    # 状态机把「操作要领」落成有序状态，最后一个状态（坐起保持）达成才判完成；
+    # 中间状态引用「老人侧」特征（elder_trunk_lean），老人没被抬起来就到不了
+    # 最后状态——单人弯腰的误报从结构上被排除。需护理员+老人双人同框。
+    _lift_name = "扶起老人（协助坐起）"
+    _lift = db.query_one("SELECT id FROM actions WHERE name = ?", (_lift_name,))
+    if _lift is None:
+        _lift_id = db.gen_id("act")
+        _lift_states = [
+            {"name": "弯腰靠近", "conditions": [
+                {"joint": "trunk_vs_leg_angle", "op": "<=", "value": 110},
+                {"joint": "hand_to_torso", "op": "<=", "value": 1.2}],
+             "min_hold": 0.4},
+            {"name": "双手接触扶持", "conditions": [
+                {"joint": "hand_to_torso", "op": "<=", "value": 0.6},
+                {"joint": "elder_present", "op": "==", "value": 1}],
+             "min_hold": 0.5},
+            {"name": "发力抬起", "conditions": [
+                {"joint": "elder_trunk_lean", "op": "<=", "value": 45},
+                {"joint": "elder_present", "op": "==", "value": 1}],
+             "min_hold": 0.5},
+            {"name": "坐起保持", "conditions": [
+                {"joint": "elder_trunk_lean", "op": "<=", "value": 45},
+                {"joint": "hand_to_torso", "op": "<=", "value": 0.8}],
+             "min_hold": 1.0},
+        ]
+        db.execute(
+            "INSERT INTO actions (id, name, category, description, conditions, duration, sample_ref, template_type, template_data, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (_lift_id, _lift_name, "生活照料",
+             "协助卧床/坐位老人坐起：弯腰靠近 → 双手接触扶持 → 发力抬起 → 坐起保持。"
+             "状态机判定（需护理员+老人双人同框），老人被抬起（躯干接近直立）是完成的关键证据。",
+             db.json_dump([]), 0.0, "", "state_machine",
+             db.json_dump({"states": _lift_states}), "system", db.now()),
+        )
+
     # ---- 示例设备 ----
     if db.query_one("SELECT COUNT(*) AS c FROM devices")["c"] == 0:
         db.execute(

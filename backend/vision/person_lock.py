@@ -42,3 +42,29 @@ def pick_caregiver_index(frame, poses):
         if b is not None and b < best_b:
             best_b, best = b, i
     return best if (best is not None and best_b < DARK_THRESHOLD) else None
+
+
+def pick_pair(frame, poses):
+    """锁定「护理员 + 老人」两个人，返回 (caregiver_idx, elderly_idx)。
+
+    服务于扶起 / 协助转移这类**双人交互**动作的状态机判定。选人策略与
+    `follow_session._lock_person` 保持一致：
+
+    - 护理员：深色衣服优先（`pick_caregiver_index`）；画面里没有深色人时
+      回退到第一个人（与单人数检测 `detect()` 取最高置信度者一致）；
+    - 老人：非护理员里躯干亮度最高（最浅色）的那个人——老人普遍穿浅色
+      病号服 / 浅色居家服；只有一个人时 elderly_idx = None（无老人）。
+
+    返回 caregiver_idx=None 表示一个人都没检出。调用方拿到索引后自行取
+    poses[i]，老人侧再算交互特征（见 interaction_features）。
+    """
+    if not poses:
+        return None, None
+    cidx = pick_caregiver_index(frame, poses)
+    if cidx is None:
+        cidx = 0  # 无深色人：回退第一个人（与单人 detect 取最高置信度一致）
+    others = [i for i in range(len(poses)) if i != cidx]
+    if not others:
+        return cidx, None
+    eidx = max(others, key=lambda i: torso_brightness(frame, poses[i][0]) or 1e9)
+    return cidx, eidx

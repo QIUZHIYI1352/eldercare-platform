@@ -24,8 +24,11 @@ from backend.vision.pose_engine import PoseEngine, DEFAULT_RUNNING_MODE
 from backend.vision.action_recognizer import ActionRecognizer
 from backend.vision.sequence_matcher import match_sequence
 from backend.vision.template_matcher import features_to_vector, missing_keys
+from backend.vision.state_machine import StateMachineRecognizer
+from backend.vision.person_lock import pick_pair
 from backend.vision import frame_norm
 from backend.vision import feature_guard as guard_mod
+from backend.vision import interaction_features
 from backend.vision import matcher_registry
 from backend.vision import obs_guard
 
@@ -71,13 +74,23 @@ class MonitorSession:
         self.record_id = None
         self.record = None
         self._finish_at = 0.0
+        # 规则型动作的「持续满足」状态机（assess 模式下记录起止事件）。
+        # 状态机动作（state_machine）走 StateMachineRecognizer，不进这里；
+        # 序列动作（sequence）走 DTW，同样不进。三者是并列的模板类型。
         self._rule_state = {
             a["id"]: {"begin": None, "first_active": None, "active": False}
-            for a in actions if a.get("template_type") != "sequence"
+            for a in actions
+            if a.get("template_type") not in ("sequence", "state_machine")
         }
         self.action_map = {a["id"]: a for a in actions}
         self.space = matcher_registry.resolve_space()
-        self.rule_actions, self.seq_matchers = _build_matchers(actions, self.space)
+        _plan = matcher_registry.build(actions, self.space)
+        _plan.log()
+        self.rule_actions = _plan.rule_actions
+        self.seq_matchers = _plan.seq_matchers
+        # 状态机动作（扶起 / 协助转移等）：_run_impl 里用双人交互特征驱动。
+        self.state_actions = _plan.state_actions
+        self._sm = StateMachineRecognizer()
         _warn_unknown_joints(self.rule_actions)
         # 观测门控：直接从即将参与匹配的 matcher 上取判别维度，不重读一遍模板数据
         # （两处各读一遍迟早分叉，后果是"命令行能识别、平台里识别不出"）。
@@ -393,7 +406,10 @@ class MonitorSession:
         # 用视频源的真实帧率初始化：VIDEO 模式据此生成时间戳，
         # 使帧间平滑的时间尺度与实际播放一致。
         # 引擎不可用时 detect() 会返回未检出，循环照常推流画面（视觉是软依赖）。
-        engine = PoseEngine(fps=cap.fps)
+        # 状态机动作（扶起/转移）需要「护理员+老人」双人同框：此时开 num_poses=2
+        # 并用 detect_all + pick_pair 锁人；否则保持单人数检测，零额外开销。
+        need_pair = bool(self.state_actions)
+        engine = PoseEngine(fps=cap.fps, num_poses=2 if need_pair else 1)
         # 门控按源的真实帧率建：单帧变化量上限要用 dt 换算，
         # 而手机串流实测能从 30fps 掉到 3fps。
         self._guard = guard_mod.FeatureGuard(fps=cap.fps)
@@ -420,7 +436,21 @@ class MonitorSession:
             if str(self.source).isdigit():
                 frame = cv2.flip(frame, 1)
 
-            ok_pose, pts, pts3d = engine.detect(frame)
+            if need_pair:
+                # 双人同框：锁护理员（深色衣服）+ 老人（最浅色），
+                # 老人侧关键点交给交互特征计算「手↔老人」「老人被抬起」。
+                poses = engine.detect_all(frame)
+                cidx, eidx = pick_pair(frame, poses)
+                if cidx is None:
+                    ok_pose, pts, pts3d = False, [], []
+                    elderly_pts2d = None
+                else:
+                    pts, pts3d = poses[cidx]
+                    ok_pose = bool(pts) and len(pts) >= 33
+                    elderly_pts2d = poses[eidx][0] if eidx is not None else None
+            else:
+                ok_pose, pts, pts3d = engine.detect(frame)
+                elderly_pts2d = None
             active = []
             gate_ok = True
             vis = {}
@@ -471,6 +501,24 @@ class MonitorSession:
                     rule_feats = dict(feats3d)
                     rule_feats.update(feats2d)
                     active = recognizer.update(rule_feats, self.rule_actions)
+                    # 状态机动作（扶起/转移）：在护理员单人身姿特征之上叠加
+                    # 双人交互特征（手↔老人躯干、老人躯干角、老人是否在画面），
+                    # 再按有序状态推进。老人不在画面时交互特征取安全哨兵，
+                    # 状态机会卡在「接触」之前——单人弯腰的误报在结构上被排除。
+                    if self.state_actions:
+                        pair = interaction_features.compute_pair_features(
+                            pts, elderly_pts2d)
+                        sm_feats = dict(rule_feats)
+                        sm_feats.update(pair)
+                        for aid in self._sm.update(
+                                sm_feats, self.state_actions, now_ts=time.time()):
+                            detected_seq.append(aid)
+                            recent_names.append(self.action_map[aid]["name"])
+                            if self.assess:
+                                idx = self._frame_idx()
+                                self._events.append(
+                                    {"action_id": aid, "start_idx": idx,
+                                     "end_idx": idx})
                 if space_ok:
                     miss = missing_keys(features, self.space)
                     if miss:
