@@ -3,10 +3,12 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse
 
 from backend import auth
 from backend import database as db
 from backend.repositories import actions as actions_repo
+from backend.repositories import devices as devices_repo
 from backend.repositories import monitoring_records as records_repo
 from backend.repositories import processes as processes_repo
 from backend.roles import VIEW_ALL_SESSIONS_ROLES
@@ -14,6 +16,9 @@ from backend.schemas.monitoring import (MonitorSessionStart,
                                         MonitoringRecordCreate,
                                         MonitoringRecordFinish)
 from backend.vision.monitor_session import manager
+from backend.vision.session_security import (
+    SessionLimitError, frame_tokens, resolve_request_source,
+)
 from .auth_router import current_user
 
 router = APIRouter(prefix="/api/monitoring", tags=["monitoring"])
@@ -21,7 +26,8 @@ router = APIRouter(prefix="/api/monitoring", tags=["monitoring"])
 
 @router.get("/records")
 def list_records(user=Depends(current_user)):
-    return {"items": records_repo.list_recent()}
+    viewer = None if user["role"] in VIEW_ALL_SESSIONS_ROLES else user["id"]
+    return {"items": records_repo.list_recent(user_id=viewer)}
 
 
 @router.post("/records")
@@ -36,6 +42,13 @@ def create_record(payload: MonitoringRecordCreate, user=Depends(current_user)):
 
 @router.post("/records/{rid}/finish")
 def finish_record(rid: str, payload: MonitoringRecordFinish, user=Depends(current_user)):
+    row = records_repo.get(rid)
+    if not row:
+        raise HTTPException(status_code=404, detail="监控记录不存在")
+    if user["role"] not in VIEW_ALL_SESSIONS_ROLES and row["user_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="无权修改该记录")
+    if row["status"] != "running":
+        raise HTTPException(status_code=409, detail="该监控记录已结束")
     records_repo.finish(
         rid, ended_at=db.now(),
         detected_actions=payload.detected_actions,
@@ -64,8 +77,11 @@ def live_state(user=Depends(current_user)):
 
 @router.post("/sessions")
 def start_session(payload: MonitorSessionStart, user=Depends(current_user)):
-    """创建监控会话：{source, process_id} -> {session_id}"""
-    source = payload.source
+    """创建监控会话：客户端只能选择已登记的视频设备。"""
+    try:
+        source = resolve_request_source(payload.device_id, payload.source, devices_repo)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     process_id = payload.process_id
     process = processes_repo.get(process_id)
     if not process:
@@ -73,12 +89,14 @@ def start_session(payload: MonitorSessionStart, user=Depends(current_user)):
     actions = actions_repo.list_all()
     try:
         sid = manager.start(source, process, actions, user["id"])
+    except SessionLimitError as e:
+        raise HTTPException(status_code=429, detail=str(e))
     except Exception:
         # 不回传异常原文：那会泄露路径、设备地址等内部细节。细节进日志。
         logging.getLogger(__name__).exception("启动实时监控失败")
         raise HTTPException(status_code=500, detail="监控启动失败，请查看服务端日志")
-    auth.audit(user, "start_monitor", f"启动实时监控 流程={process['name']} 源={source}")
-    return {"session_id": sid}
+    auth.audit(user, "start_monitor", f"启动实时监控 流程={process['name']} 设备={payload.device_id}")
+    return {"session_id": sid, "frame_token": frame_tokens.issue(sid, user["id"])}
 
 
 @router.get("/sessions")
@@ -120,26 +138,31 @@ def _own_session(sid: str, user):
     return sess
 
 
-def _authorized_session(sid: str, token: str = ""):
-    """画面接口鉴权。
+def _authorized_session(sid: str, frame_token: str = ""):
+    """图像 URL 使用仅能读取单个会话画面的能力令牌，不接受登录令牌。"""
+    sess = manager.get(sid)
+    if sess is None:
+        raise HTTPException(status_code=404, detail="会话不存在或已结束")
+    if not frame_tokens.valid(frame_token, sid):
+        raise HTTPException(status_code=401, detail="画面访问令牌无效或已撤销")
+    return sess
 
-    <img> 标签无法携带 Authorization 头，因此这里接受 ?token= 查询参数；
-    但必须校验通过，且只能查看自己发起的会话（教师/管理员可看全部）。
-    """
-    user = auth.get_user_by_token(token) if token else None
-    if not user:
-        raise HTTPException(status_code=401, detail="未授权：请提供有效的会话令牌")
-    return _own_session(sid, user)
+
+@router.get("/sessions/{sid}/frame-token")
+def issue_frame_token(sid: str, user=Depends(current_user)):
+    _own_session(sid, user)
+    return JSONResponse({"frame_token": frame_tokens.issue(sid, user["id"])},
+                        headers={"Cache-Control": "no-store"})
 
 
 @router.get("/sessions/{sid}/stream")
-def session_stream(sid: str, token: str = ""):
+def session_stream(sid: str, frame_token: str = ""):
     """MJPEG 视频流（保留，兼容 Firefox/Safari）。
 
     注意：Chrome/Edge 对 multipart/x-mixed-replace 支持不完整，
     前端默认改用 /frame 单帧接口，此接口作为备用。
     """
-    _authorized_session(sid, token)
+    _authorized_session(sid, frame_token)
     return StreamingResponse(
         manager.frame_generator(sid),
         media_type="multipart/x-mixed-replace; boundary=frame",
@@ -147,10 +170,10 @@ def session_stream(sid: str, token: str = ""):
 
 
 @router.get("/sessions/{sid}/frame")
-def session_frame(sid: str, token: str = ""):
+def session_frame(sid: str, frame_token: str = ""):
     """返回最新一帧 JPEG（单帧轮询，兼容所有浏览器，避免 MJPEG 兼容问题）。"""
     from fastapi.responses import Response
-    sess = _authorized_session(sid, token)
+    sess = _authorized_session(sid, frame_token)
     jpeg, _ts = sess.get_jpeg()
     if jpeg is None:
         raise HTTPException(status_code=404, detail="暂无画面帧，请稍候")

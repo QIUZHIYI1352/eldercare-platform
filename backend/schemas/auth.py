@@ -1,15 +1,14 @@
 """认证相关请求模型。
 
 把 `auth_router.login` / `register` 里的手写校验搬到这里。
-校验宽严与旧代码**逐条对齐**（不是收紧也不是放松），只是换了执行位置：
+注册角色范围收紧为学员账号；教师账号必须由管理员创建：
 旧代码靠 `raise HTTPException(400/409)` 表达，这里靠 `ValidationError`。
 """
 from typing import Annotated
 
 from pydantic import Field, field_validator
 
-from config import ROLES
-from backend.roles import ELDERLY_CAREGIVER
+from backend.roles import STUDENT_ROLES, ELDERLY_CAREGIVER
 
 from .base import RequestModel
 
@@ -40,7 +39,7 @@ class LoginRequest(RequestModel):
 
 
 class RegisterRequest(RequestModel):
-    """开放注册：面向护理大学生 / 长期护理员 / 养老护理员 / 养老服务师自助开户。"""
+    """公开注册仅面向护理学生与照护员等学员角色。"""
 
     username: Username
     password: Password
@@ -57,10 +56,9 @@ class RegisterRequest(RequestModel):
     @field_validator("role")
     @classmethod
     def _role_allowed(cls, v: str) -> str:
-        """仅允许注册业务角色，禁止自助注册管理员。"""
-        allowed = [r for r in ROLES if r != "admin"]
-        if v not in allowed:
-            raise ValueError("非法角色")
+        """公开注册仅能创建学员账号；教师和管理员由管理员授予。"""
+        if v not in STUDENT_ROLES:
+            raise ValueError("该角色不能通过公开注册创建")
         return v
 
     @field_validator("name", "organization", "phone", mode="before")

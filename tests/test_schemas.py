@@ -59,14 +59,16 @@ class TestRegisterRequest:
                                    role="nursing_student")
         assert m.role == "nursing_student"
 
-    def test_all_non_admin_roles_allowed(self):
-        """除 admin 外的每个业务角色都能自助注册。"""
+    def test_only_student_roles_can_self_register(self):
+        """公开注册只开放学员角色，教师账号需由管理员创建。"""
+        from backend.roles import STUDENT_ROLES
         from config import ROLES
-        for role in ROLES:
-            if role == "admin":
-                continue
+        for role in STUDENT_ROLES:
             m = auth_s.RegisterRequest(username="abcd", password="123456", role=role)
             assert m.role == role
+        for role in set(ROLES) - set(STUDENT_ROLES):
+            with pytest.raises(ValidationError):
+                auth_s.RegisterRequest(username="abcd", password="123456", role=role)
 
     def test_long_phone_rejected(self):
         with pytest.raises(ValidationError):

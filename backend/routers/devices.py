@@ -27,6 +27,9 @@ def list_devices(user=Depends(current_user)):
     for r in rows:
         if r.get("url") in live:
             r["status"] = live[r["url"]]
+        # Students need the device id to select a feed, never its credential-bearing URL.
+        if user["role"] not in TEACHER_ROLES:
+            r.pop("url", None)
     return {"items": rows}
 
 

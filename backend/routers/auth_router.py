@@ -63,7 +63,7 @@ def login(payload: LoginRequest, request: Request):
 
 @router.post("/register")
 def register(payload: RegisterRequest, request: Request):
-    """开放注册：面向护理大学生/长期护理员/养老护理员/养老服务师自助开户。
+    """公开注册仅开放学员角色；教师和管理员账号由管理员创建。
 
     用户名长度/空格/角色白名单等校验已迁到 backend.schemas.auth.RegisterRequest
     （失败统一 400 + 中文 detail，见 backend/validation.py）。

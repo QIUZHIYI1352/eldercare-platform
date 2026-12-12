@@ -39,7 +39,7 @@ const App = {
       <div class="form-row"><label>账号（至少 3 位）</label><input id="r-username"></div>
       <div class="form-row"><label>密码（至少 6 位）</label><input id="r-password" type="password"></div>
       <div class="form-row"><label>角色</label><select id="r-role">
-        ${Object.entries(this.roleNames).filter(([k]) => k !== "admin").map(([k, v]) => `<option value="${k}" ${k === "elderly_caregiver" ? "selected" : ""}>${v}</option>`).join("")}
+        ${Object.entries(this.roleNames).filter(([k]) => ["nursing_student", "long_term_caregiver", "elderly_caregiver"].includes(k)).map(([k, v]) => `<option value="${k}" ${k === "elderly_caregiver" ? "selected" : ""}>${v}</option>`).join("")}
       </select></div>
       <div class="form-row"><label>机构（可选）</label><input id="r-org"></div>
       <div class="form-row"><label>手机号（可选）</label><input id="r-phone"></div>
@@ -204,13 +204,13 @@ const App = {
     .replace(/&/g, "\\x26").replace(/</g, "\\x3c").replace(/>/g, "\\x3e")
     .replace(/[\r\n\u2028\u2029]/g, " "); },
   // 画面帧地址：<img> 无法带 Authorization 头，改用 token 查询参数鉴权
-  frameUrl(sid) {
-    return "/api/monitoring/sessions/" + sid + "/frame?token="
-      + encodeURIComponent(this.state.token || "") + "&t=" + Date.now();
+  frameUrl(sid, token) {
+    return "/api/monitoring/sessions/" + sid + "/frame?frame_token="
+      + encodeURIComponent(token || "") + "&t=" + Date.now();
   },
-  followFrameUrl(sid) {
-    return "/api/follow/sessions/" + sid + "/frame?token="
-      + encodeURIComponent(this.state.token || "") + "&t=" + Date.now();
+  followFrameUrl(sid, token) {
+    return "/api/follow/sessions/" + sid + "/frame?frame_token="
+      + encodeURIComponent(token || "") + "&t=" + Date.now();
   },
   openModal(html) {
     document.getElementById("modal-body").innerHTML = html;
@@ -574,9 +574,9 @@ const App = {
       this.api("/api/monitoring/records")]);
     const pname = {};
     procs.items.forEach(p => pname[p.id] = p.name);
-    const devOpts = devices.items.length
-      ? devices.items.map(d => `<option value="${this.esc(d.url)}">${this.esc(d.name)}${d.url === "0" ? "（本机摄像头）" : ""}</option>`).join("")
-      : `<option value="0">本机摄像头</option>`;
+    const devOpts = [`<option value="0">本机摄像头</option>`].concat(
+      devices.items.filter(d => d.id !== "0").map(d => `<option value="${this.esc(d.id)}">${this.esc(d.name)}</option>`)
+    ).join("");
     const procOpts = procs.items.map(p => `<option value="${p.id}">${this.esc(p.name)}</option>`).join("");
     c.innerHTML = `
       <div class="card">
@@ -587,8 +587,6 @@ const App = {
             <select id="mon-device">${devOpts}</select></div>
           <div class="form-row" style="margin:0"><label>护理流程</label>
             <select id="mon-process">${procOpts}</select></div>
-          <div class="form-row" style="margin:0"><label>自定义视频源（可选，覆盖设备）</label>
-            <input id="mon-source" placeholder="rtsp://... 或 0"></div>
           <div style="display:flex;gap:8px">
             <button class="btn" id="mon-phone" onclick="App.openPhoneCam()">用手机当摄像头</button>
             <button class="btn btn-primary" id="mon-start" onclick="App.startMonitor()">开始监控</button>
@@ -628,17 +626,22 @@ const App = {
   // ---------- 用手机当摄像头 ----------
   // 手机不装任何 App：平台在服务端起一个 HTTPS 小服务（浏览器只在安全上下文
   // 里放行摄像头），这里把二维码显示出来，手机扫一下就进去了。
-  // 连上后视频源地址自动填好，使用者只需要点「开始监控」。
+  // 手机源登记成设备后，使用者只需从设备下拉中选择它并开始监控。
   async openPhoneCam() {
     let d;
     try {
       d = await this.api("/api/phone-cam/start", "POST", {});
     } catch (e) { alert(e.message); return; }
 
-    // 源地址自动填好——这一步是「方便」的关键：使用者不必知道
-    // http://127.0.0.1:8444/video 这种地址的存在。
-    const src = document.getElementById("mon-source");
-    if (src) src.value = d.feed_url;
+    // 只把登记后的设备 ID 交给后端，真实源地址不经过浏览器请求参数。
+    const devices = await this.api("/api/devices");
+    const select = document.getElementById("mon-device");
+    if (select) {
+      select.innerHTML = [`<option value="0">本机摄像头</option>`].concat(
+        devices.items.filter(x => x.id !== "0").map(x => `<option value="${this.esc(x.id)}">${this.esc(x.name)}</option>`)
+      ).join("");
+      select.value = d.device_id;
+    }
 
     const qr = d.qr_svg
       ? `<div style="background:#fff;padding:10px;border-radius:12px;border:1px solid var(--border);line-height:0">${d.qr_svg}</div>`
@@ -658,7 +661,7 @@ const App = {
             <input readonly value="${this.esc(d.https_url)}" onclick="this.select()"></div>
           <div id="pc-state" class="tag tag-amber">等待手机扫码…</div>
           <div style="margin-top:12px;font-size:12px;color:var(--muted)">
-            视频源已自动填好，手机连上后直接点「开始监控」。<br>
+            手机连上后，回到监控页即可开始监控。<br>
             这台设备也会登记进「设备管理」，以后直接在设备下拉里选。</div>
         </div>
       </div>
@@ -699,13 +702,13 @@ const App = {
 
   async startMonitor() {
     const devSel = document.getElementById("mon-device");
-    const source = (document.getElementById("mon-source").value.trim()
-      || (devSel ? devSel.value : "0") || "0");
+    const deviceId = (devSel ? devSel.value : "0") || "0";
     const processId = document.getElementById("mon-process").value;
     if (!processId) { alert("请先选择护理流程"); return; }
     try {
-      const data = await this.api("/api/monitoring/sessions", "POST", { source, process_id: processId });
+      const data = await this.api("/api/monitoring/sessions", "POST", { device_id: deviceId, process_id: processId });
       this.state.monSession = data.session_id;
+      this.state.monFrameToken = data.frame_token;
       const img = document.getElementById("mon-stream");
       img.style.display = "block";
       document.getElementById("mon-placeholder").style.display = "none";
@@ -724,12 +727,13 @@ const App = {
     const sid = this.state.monSession;
     if (!sid) return;
     const img = document.getElementById("mon-stream") || document.getElementById("as-stream");
-    if (img) img.src = this.frameUrl(sid);
+    if (img) img.src = this.frameUrl(sid, this.state.monFrameToken);
   },
   async stopMonitor(silent) {
     if (this.state.monSession) {
       try { await this.api("/api/monitoring/sessions/" + this.state.monSession, "DELETE"); } catch (e) {}
       this.state.monSession = null;
+      this.state.monFrameToken = null;
     }
     if (this._monTimer) { clearInterval(this._monTimer); this._monTimer = null; }
     if (this._frameTimer) { clearInterval(this._frameTimer); this._frameTimer = null; }
@@ -811,6 +815,10 @@ const App = {
     }
     const tplOpts = items.map(t =>
       `<option value="${t.id}">${this.esc(t.name)}（${(t.duration || 0).toFixed(0)}s）</option>`).join("");
+    const devices = await this.api("/api/devices");
+    const deviceOpts = [`<option value="0">本机摄像头</option>`].concat(
+      devices.items.filter(d => d.id !== "0").map(d => `<option value="${this.esc(d.id)}">${this.esc(d.name)}</option>`)
+    ).join("");
     c.innerHTML = `
       <div class="card">
         <div class="card-head"><h3>跟练参照（照着示范视频做，实时比对像不像）</h3>
@@ -818,8 +826,8 @@ const App = {
         <div class="grid" style="grid-template-columns:1fr 1fr auto;gap:12px;align-items:end">
           <div class="form-row" style="margin:0"><label>示范模板</label>
             <select id="fl-template">${tplOpts}</select></div>
-          <div class="form-row" style="margin:0"><label>摄像头源（留空用本机摄像头）</label>
-            <input id="fl-source" placeholder="0 / rtsp://... / 手机源地址"></div>
+          <div class="form-row" style="margin:0"><label>监控设备</label>
+            <select id="fl-device">${deviceOpts}</select></div>
           <div style="display:flex;gap:8px">
             <button class="btn btn-primary" id="fl-start" onclick="App.startFollow()">开始跟练</button>
             <button class="btn btn-danger" id="fl-stop" onclick="App.stopFollow()" disabled>停止</button>
@@ -858,11 +866,12 @@ const App = {
   },
   async startFollow() {
     const templateId = document.getElementById("fl-template").value;
-    const source = document.getElementById("fl-source").value.trim() || "0";
+    const deviceId = document.getElementById("fl-device").value || "0";
     if (!templateId) { alert("请先选择示范模板"); return; }
     try {
-      const data = await this.api("/api/follow/sessions", "POST", { source, template_id: templateId });
+      const data = await this.api("/api/follow/sessions", "POST", { device_id: deviceId, template_id: templateId });
       this.state.followSession = data.session_id;
+      this.state.followFrameToken = data.frame_token;
       const img = document.getElementById("fl-stream");
       img.style.display = "block";
       document.getElementById("fl-placeholder").style.display = "none";
@@ -887,12 +896,13 @@ const App = {
     const sid = this.state.followSession;
     if (!sid) return;
     const img = document.getElementById("fl-stream");
-    if (img) img.src = this.followFrameUrl(sid);
+    if (img) img.src = this.followFrameUrl(sid, this.state.followFrameToken);
   },
   async stopFollow(silent) {
     if (this.state.followSession) {
       try { await this.api("/api/follow/sessions/" + this.state.followSession, "DELETE"); } catch (e) {}
       this.state.followSession = null;
+      this.state.followFrameToken = null;
     }
     if (this._followTimer) { clearInterval(this._followTimer); this._followTimer = null; }
     if (this._followFrameTimer) { clearInterval(this._followFrameTimer); this._followFrameTimer = null; }
@@ -975,11 +985,14 @@ const App = {
   // ---------- 动作对比 ----------
   async renderAssessment() {
     const c = document.getElementById("content");
-    const [procs, data] = await Promise.all([
-      this.api("/api/processes"), this.api("/api/assessment/records")]);
+    const [procs, data, devices] = await Promise.all([
+      this.api("/api/processes"), this.api("/api/assessment/records"), this.api("/api/devices")]);
     const pname = {};
     procs.items.forEach(p => pname[p.id] = p.name);
     const procOpts = procs.items.map(p => `<option value="${p.id}">${this.esc(p.name)}</option>`).join("");
+    const deviceOpts = [`<option value="0">本机摄像头</option>`].concat(
+      devices.items.filter(d => d.id !== "0").map(d => `<option value="${this.esc(d.id)}">${this.esc(d.name)}</option>`)
+    ).join("");
     const taskMode = !!this.state.taskId;
     window._reportFrom = taskMode ? "mytasks" : "assessment";
     const headerTitle = taskMode
@@ -992,8 +1005,8 @@ const App = {
         <div class="grid" style="grid-template-columns:1fr 1fr auto;gap:12px;align-items:end">
           <div class="form-row" style="margin:0;${taskMode ? "display:none" : ""}"><label>护理流程</label>
             <select id="as-process">${procOpts}</select></div>
-          <div class="form-row" style="margin:0"><label>自定义视频源（留空用本机摄像头）</label>
-            <input id="as-source" placeholder="rtsp://... 或留空"></div>
+          <div class="form-row" style="margin:0"><label>监控设备</label>
+            <select id="as-device">${deviceOpts}</select></div>
           <div style="display:flex;gap:8px">
             <button class="btn btn-primary" id="as-start" onclick="App.startAssessment()">开始</button>
             <button class="btn btn-danger" id="as-stop" onclick="App.stopAssessment()" disabled>结束</button>
@@ -1025,14 +1038,15 @@ const App = {
   },
   async startAssessment() {
     const processId = document.getElementById("as-process").value;
-    const source = document.getElementById("as-source").value.trim() || "0";
+    const deviceId = document.getElementById("as-device").value || "0";
     const taskMode = !!this.state.taskId;
     if (!taskMode && !processId) { alert("请选择流程"); return; }
     try {
-      const body = taskMode ? { task_id: this.state.taskId, source }
-        : { source, process_id: processId };
+      const body = taskMode ? { task_id: this.state.taskId, device_id: deviceId }
+        : { device_id: deviceId, process_id: processId };
       const data = await this.api("/api/assessment/sessions", "POST", body);
       this.state.monSession = data.session_id;
+      this.state.monFrameToken = data.frame_token;
       this.state.assessMode = true;
       const img = document.getElementById("as-stream");
       img.style.display = "block";
@@ -1057,6 +1071,7 @@ const App = {
       } catch (e) {}
     }
     this.state.monSession = null;
+    this.state.monFrameToken = null;
     this.state.assessMode = false;
     this.state.taskId = null;
     this.state.taskTitle = "";
@@ -1546,16 +1561,21 @@ Object.assign(App, {
         : this.emptyHtml("暂无完成后预警");
     } catch (e) {}
   },
-  viewLiveFrame(sid, name) {
+  async viewLiveFrame(sid, name) {
+    let frameToken;
+    try {
+      const data = await this.api(`/api/monitoring/sessions/${sid}/frame-token`);
+      frameToken = data.frame_token;
+    } catch (e) { alert(e.message); return; }
     this.openModal(`<h3>${this.esc(name)} · 实时画面</h3>
       <img id="live-frame-img" style="width:100%;border-radius:8px;background:#111"
-        src="${this.frameUrl(sid)}">
+        src="${this.frameUrl(sid, frameToken)}">
       <div class="modal-actions"><button class="btn" onclick="App.closeModal()">关闭</button></div>`);
     if (this._frameModalTimer) clearInterval(this._frameModalTimer);
     this._frameModalTimer = setInterval(() => {
       const img = document.getElementById("live-frame-img");
       if (!img) { clearInterval(this._frameModalTimer); this._frameModalTimer = null; return; }
-      img.src = this.frameUrl(sid);
+      img.src = this.frameUrl(sid, frameToken);
     }, 300);
   },
   async showThresholds() {

@@ -37,11 +37,14 @@ def get(rid):
     return _decode(row)
 
 
-def list_recent(limit=DEFAULT_LIST_LIMIT):
-    """最近若干条，按开始时间倒序。JSON 列已解码。"""
+def list_recent(user_id=None, limit=DEFAULT_LIST_LIMIT):
+    """最近若干条，按开始时间倒序；可选按创建者过滤。"""
+    where, params = ("", ())
+    if user_id is not None:
+        where, params = ("WHERE user_id = ?", (user_id,))
     rows = db.query(
-        f"SELECT {', '.join(COLUMNS)} FROM {TABLE} "
-        f"ORDER BY started_at DESC LIMIT ?", (int(limit),))
+        f"SELECT {', '.join(COLUMNS)} FROM {TABLE} {where} "
+        f"ORDER BY started_at DESC LIMIT ?", tuple(params) + (int(limit),))
     return [_decode(r) for r in rows]
 
 

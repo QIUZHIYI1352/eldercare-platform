@@ -1,29 +1,36 @@
 """初始化种子数据：默认账号、标准护理流程、可识别动作模板"""
 from backend import database as db
 from backend import auth
+import os
 
 
 def seed():
-    # ---- 默认用户 ----
+    # ---- 管理员初始化 ----
     if not db.query_one("SELECT id FROM users WHERE username = 'admin'"):
+        initial_password = os.environ.get("ADMIN_INITIAL_PASSWORD", "")
+        if len(initial_password) < 12:
+            raise RuntimeError(
+                "首次启动必须设置 ADMIN_INITIAL_PASSWORD（至少 12 个字符）")
         db.execute(
             "INSERT INTO users (id, username, password_hash, name, role, organization, phone, created_at) VALUES (?,?,?,?,?,?,?,?)",
-            (db.gen_id("user"), "admin", auth.hash_password("admin123"),
+            (db.gen_id("user"), "admin", auth.hash_password(initial_password),
              "系统管理员", "admin", "智慧养老管理中心", "13800000000", db.now()),
         )
-    sample_users = [
-        ("nurse001", "护理大学生", "nursing_student", "某某护理学院", "13900000001"),
-        ("caregiver001", "长期护理员", "long_term_caregiver", "社区居家养老中心", "13900000002"),
-        ("elderly001", "养老护理员", "elderly_caregiver", "养老服务机构", "13900000003"),
-        ("teacher001", "养老服务师", "elderly_service_teacher", "养老服务培训中心", "13900000004"),
-    ]
-    for uname, name, role, org, phone in sample_users:
-        if not db.query_one("SELECT id FROM users WHERE username = ?", (uname,)):
-            db.execute(
-                "INSERT INTO users (id, username, password_hash, name, role, organization, phone, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                (db.gen_id("user"), uname, auth.hash_password("123456"),
-                 name, role, org, phone, db.now()),
-            )
+    # 可预测的演示账号仅在显式开启时创建，绝不作为部署默认值。
+    if os.environ.get("SEED_DEMO_USERS", "false").strip().lower() in ("1", "true", "yes"):
+        sample_users = [
+            ("nurse001", "护理大学生", "nursing_student", "某某护理学院", "13900000001"),
+            ("caregiver001", "长期护理员", "long_term_caregiver", "社区居家养老中心", "13900000002"),
+            ("elderly001", "养老护理员", "elderly_caregiver", "养老服务机构", "13900000003"),
+            ("teacher001", "养老服务师", "elderly_service_teacher", "养老服务培训中心", "13900000004"),
+        ]
+        for uname, name, role, org, phone in sample_users:
+            if not db.query_one("SELECT id FROM users WHERE username = ?", (uname,)):
+                db.execute(
+                    "INSERT INTO users (id, username, password_hash, name, role, organization, phone, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                    (db.gen_id("user"), uname, auth.hash_password("123456"),
+                     name, role, org, phone, db.now()),
+                )
 
     # ---- 动作模板（仅当动作表为空时初始化，避免覆盖用户自定义）----
     if db.query_one("SELECT COUNT(*) AS c FROM actions")["c"] == 0:
@@ -222,5 +229,4 @@ def seed():
         )
 
     print("种子数据初始化完成")
-    print("默认管理员: admin / admin123")
-    print("演示账号: nurse001 / caregiver001 / elderly001 / teacher001  (密码 123456)")
+    print("用户种子数据初始化完成")

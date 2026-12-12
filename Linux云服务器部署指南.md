@@ -1,7 +1,7 @@
 # Linux 云服务器部署指南（MySQL 版 · Docker 一键）
 
 适用：腾讯云/阿里云等轻量 Linux 服务器（推荐 2核4G + Ubuntu 22.04）。
-目标：任何有网络的地方都能通过 `http://服务器IP:8000` 登录使用。
+目标：通过 HTTPS 域名安全访问。应用端口只绑定本机回环地址，不直接暴露到公网。
 
 ## 一、买服务器时注意
 
@@ -15,10 +15,10 @@
 
 | 端口 | 用途 |
 |---|---|
-| 8000 | 平台 Web（对外） |
+| 80 / 443 | HTTPS 反向代理 |
 | 22 | SSH（默认已开） |
 
-授权对象填 `0.0.0.0/0`。MySQL 3306 **不要**对外开放（容器内部自用）。
+MySQL 3306 和应用 8000 **不要**对外开放；只有反向代理通过本机回环访问应用。
 
 ## 三、登录服务器并安装 Docker
 
@@ -48,7 +48,10 @@ cd eldercare-platform
 
 ```bash
 cd eldercare-platform
-echo "MYSQL_ROOT_PASSWORD=你的强密码" > .env
+cat > .env <<'EOF'
+MYSQL_ROOT_PASSWORD=替换为强随机数据库密码
+ADMIN_INITIAL_PASSWORD=替换为另一个至少12位的强随机管理员密码
+EOF
 ```
 
 启动（首次会自动建 MySQL、装依赖、下载识别模型，约 3~8 分钟）：
@@ -64,9 +67,7 @@ docker compose ps
 docker compose logs -f web     # Ctrl+C 退出日志查看
 ```
 
-看到 web 健康（healthy）后，浏览器访问 `http://服务器IP:8000`。
-
-默认账号 `admin / admin123` —— **部署成功第一件事：登录后在「用户管理/隐私安全」里修改默认密码**。
+看到 web 健康（healthy）后，可在服务器本机用 `http://127.0.0.1:8000` 检查服务。远程使用前配置 Nginx/Caddy HTTPS 反向代理，并通过 HTTPS 域名访问。管理员账号为 `admin`，密码是 `.env` 中的 `ADMIN_INITIAL_PASSWORD`。
 
 ## 六、日常操作
 

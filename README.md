@@ -103,16 +103,21 @@ eldercare-platform/
 无需手动安装 Python / MySQL，一条命令拉起 Web 管理后台（含 MySQL 8 容器）：
 
 ```bash
-# 1. 设置数据库 root 密码（务必改成自己的强密码）
-echo 'MYSQL_ROOT_PASSWORD=你的强密码' > .env
+# 1. 设置数据库密码和首次启动的管理员密码（两者都使用不同的强随机密码）
+cat > .env <<'EOF'
+MYSQL_ROOT_PASSWORD=替换为强随机密码
+ADMIN_INITIAL_PASSWORD=替换为另一个至少12位的强随机密码
+EOF
 
 # 2. 启动
 docker compose up -d --build
-# 访问 http://localhost:8000  （默认账号 admin / admin123）
+# 本机调试访问 http://localhost:8000，账号 admin，密码为 ADMIN_INITIAL_PASSWORD
 ```
 
-数据持久化在 Docker 卷 `mysql_data`（MySQL 数据库）与宿主机 `./models`（姿态模型，首次启动自动下载）。
+Web 端口仅绑定到本机回环地址。生产环境请通过 HTTPS 反向代理（如 Caddy/Nginx）对外提供服务；不要直接公开明文 HTTP 端口。数据持久化在 Docker 卷 `mysql_data`（MySQL 数据库）与宿主机 `./models`（姿态模型，首次启动自动下载）。
 `docker compose down` 不会丢数据，只有 `down -v` 会删除数据卷。
+
+新安装首次启动必须设置 `ADMIN_INITIAL_PASSWORD`（至少 12 个字符）；管理员账号为 `admin`。教师账号由管理员创建，公开注册只允许学员角色。演示账号不会默认创建；仅在隔离的开发环境中显式设置 `SEED_DEMO_USERS=true` 才会写入固定演示账号。
 
 ### 同时启动实时监控识别（RTSP 无头模式）
 
@@ -162,10 +167,10 @@ pip install -r requirements.txt
 
 ```bash
 # Windows PowerShell
-$env:MYSQL_PASSWORD = "你的MySQL密码"; python run.py
+$env:MYSQL_PASSWORD = "你的MySQL密码"; $env:ADMIN_INITIAL_PASSWORD = "至少12位的管理员初始密码"; python run.py
 
 # Linux / macOS
-MYSQL_PASSWORD=你的MySQL密码 python run.py
+MYSQL_PASSWORD=你的MySQL密码 ADMIN_INITIAL_PASSWORD='至少12位的管理员初始密码' python run.py
 ```
 
 浏览器访问 <http://localhost:8000>
@@ -177,20 +182,17 @@ MYSQL_PASSWORD=你的MySQL密码 python run.py
 | `MYSQL_HOST` / `MYSQL_PORT` | `localhost` / `3306` | 数据库地址 |
 | `MYSQL_USER` / `MYSQL_PASSWORD` | `root` / 空 | 数据库账号（**密码请用环境变量，不要写进代码**） |
 | `MYSQL_DB` | `eldercare` | 库名，不存在会自动创建 |
+| `APP_HOST` | `127.0.0.1` | `python run.py` 监听地址；远程部署应由 HTTPS 反向代理访问 |
+| `ADMIN_INITIAL_PASSWORD` | 无默认值 | 新数据库首次初始化必填，至少 12 个字符；已有管理员不受影响 |
+| `SEED_DEMO_USERS` | `false` | 仅隔离开发环境可显式设为 `true` 创建固定演示账号 |
+| `MAX_ACTIVE_VISION_SESSIONS` | `8` | 单进程中监控/跟练最大活动会话数 |
+| `MAX_ACTIVE_SESSIONS_PER_USER` | `2` | 单用户最大活动会话数 |
 | `CORS_ORIGINS` | 本机 8000/3000 | 允许的跨域来源，逗号分隔；`*` 表示不限制 |
 | `SESSION_TTL_SECONDS` | `604800`（7 天） | 登录会话有效期；`0` 表示永不过期 |
 | `PASSWORD_PBKDF2_ITERATIONS` | `200000` | 口令哈希迭代次数（调高更安全、略慢） |
 | `FEATURE_SPACE` | `2d` | 序列模板特征空间：`2d`=机位必须固定；`3d`=多机位共用一套模板（需重录模板 + 标定阈值） |
 
-**默认账号**
-
-| 账号 | 密码 | 角色 |
-|---|---|---|
-| admin | admin123 | 管理员 |
-| nurse001 | 123456 | 护理大学生 |
-| caregiver001 | 123456 | 长期护理员 |
-| elderly001 | 123456 | 养老护理员 |
-| teacher001 | 123456 | 养老服务师 |
+教师/管理员应先在「监控设备管理」登记摄像头或网络视频源；监控、动作对比和跟练页面只允许选择已登记设备，避免客户端把任意网络地址交给服务器读取。
 
 ### 4. 启动实时监控识别
 

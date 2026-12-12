@@ -154,6 +154,10 @@ class _ShimTransaction:
 @pytest.fixture()
 def shim(monkeypatch):
     """把数据层换成 SQLite 垫片，返回垫片对象。"""
+    # Tests use an explicit non-production bootstrap password; production startup
+    # must provide its own ADMIN_INITIAL_PASSWORD.
+    monkeypatch.setenv("ADMIN_INITIAL_PASSWORD", "test-admin-password-123")
+    monkeypatch.setenv("SEED_DEMO_USERS", "true")
     from backend import database
 
     s = SqliteShim()
@@ -230,7 +234,7 @@ def login(client, username, password):
 
 
 def as_admin(client):
-    return {"Authorization": "Bearer " + login(client, "admin", "admin123")["token"]}
+    return {"Authorization": "Bearer " + login(client, "admin", "test-admin-password-123")["token"]}
 
 
 def as_student(client, username="nurse001"):

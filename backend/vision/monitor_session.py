@@ -31,6 +31,10 @@ from backend.vision import feature_guard as guard_mod
 from backend.vision import interaction_features
 from backend.vision import matcher_registry
 from backend.vision import obs_guard
+from backend.vision.session_security import (
+    COMPLETED_SESSION_RETENTION_SECONDS, MAX_ACTIVE_SESSIONS,
+    MAX_ACTIVE_SESSIONS_PER_USER, SessionLimitError, frame_tokens,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +112,7 @@ class MonitorSession:
             self._events = []
 
         self._running = False
+        self._finished_at = 0.0
         self._thread = None
         self._error = None
         self._lock = threading.Lock()
@@ -179,9 +184,8 @@ class MonitorSession:
             pass
 
     def wait_finished(self, timeout=5.0):
-        deadline = time.time() + timeout
-        while time.time() < deadline and self._running:
-            time.sleep(0.05)
+        if self._thread and self._thread is not threading.current_thread():
+            self._thread.join(timeout=max(0.0, timeout))
         return self.record_id
 
     def _frame_idx(self):
@@ -297,6 +301,8 @@ class MonitorSession:
             self._error = str(e)
             self._set_state(running=False, error=str(e))
             self._running = False
+        finally:
+            self._finished_at = time.time()
 
     def _init_aspect_plan(self, frame):
         """按第一帧的尺寸定下宽高比方案，并剔除比例不符的序列模板。
@@ -633,24 +639,53 @@ class SessionManager:
         return cls._instance
 
     def start(self, source, process, actions, user_id="", task_id="", assess=False):
-        sid = "sess_" + uuid.uuid4().hex[:12]
-        sess = MonitorSession(source, process, actions, user_id, task_id, assess)
-        sess.start()
         with self._lock:
+            self._prune_finished_locked()
+            active = [s for s in self._sessions.values()
+                      if s._thread and s._thread.is_alive()]
+            if len(active) >= MAX_ACTIVE_SESSIONS:
+                raise SessionLimitError("平台实时识别会话已满，请稍后重试")
+            if user_id and sum(1 for s in active if s.user_id == user_id) >= MAX_ACTIVE_SESSIONS_PER_USER:
+                raise SessionLimitError("你已达到同时运行的识别会话上限")
+            sid = "sess_" + uuid.uuid4().hex[:12]
+            sess = MonitorSession(source, process, actions, user_id, task_id, assess)
             self._sessions[sid] = sess
+            try:
+                sess.start()
+            except Exception:
+                self._sessions.pop(sid, None)
+                raise
         return sid
 
     def stop(self, sid):
         with self._lock:
-            sess = self._sessions.pop(sid, None)
+            sess = self._sessions.get(sid)
         if sess:
             sess.stop()
+        frame_tokens.revoke_session(sid)
+        if sess and sess._thread and sess._thread is not threading.current_thread():
+            sess._thread.join(timeout=2.0)
+            if not sess._thread.is_alive():
+                with self._lock:
+                    if self._sessions.get(sid) is sess:
+                        self._sessions.pop(sid, None)
+
+    def _prune_finished_locked(self):
+        cutoff = time.time() - COMPLETED_SESSION_RETENTION_SECONDS
+        expired = [sid for sid, sess in self._sessions.items()
+                   if sess._finished_at and sess._finished_at < cutoff]
+        for sid in expired:
+            self._sessions.pop(sid, None)
+            frame_tokens.revoke_session(sid)
 
     def get(self, sid):
-        return self._sessions.get(sid)
+        with self._lock:
+            self._prune_finished_locked()
+            return self._sessions.get(sid)
 
     def list_sessions(self):
         with self._lock:
+            self._prune_finished_locked()
             return list(self._sessions.keys())
 
     def frame_generator(self, sid):

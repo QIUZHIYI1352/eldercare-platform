@@ -12,6 +12,8 @@ class AssessmentSessionStart(RequestModel):
     这是**业务规则**，留在路由层判定——两个都为空的情况路由会返回 400。
     """
 
+    device_id: str = "0"
+    # Only the legacy local-camera default is accepted; network URLs must be registered.
     source: str = "0"
     process_id: str = ""
     task_id: str = ""

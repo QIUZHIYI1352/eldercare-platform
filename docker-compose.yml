@@ -1,11 +1,12 @@
 # 智慧实训规范平台 — Linux 一键部署（MySQL 版）
 #
 # 首次使用：在项目目录创建 .env 文件（复制下方两行）：
-#   MYSQL_ROOT_PASSWORD=改成你自己的强密码
+#   MYSQL_ROOT_PASSWORD=生成一个强随机值
+#   ADMIN_INITIAL_PASSWORD=另一个至少 12 位的强随机值
 #
 # 启动：
 #   docker compose up -d --build
-#   → 访问 http://服务器IP:8000
+#   → 本机调试访问 http://localhost:8000；生产环境必须经 HTTPS 反向代理访问
 
 services:
   mysql:
@@ -13,7 +14,7 @@ services:
     container_name: eldercare-mysql
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-eldercare_root}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
       TZ: Asia/Shanghai
     command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
     volumes:
@@ -32,7 +33,7 @@ services:
       mysql:
         condition: service_healthy
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./models:/app/models    # pose 模型（首次启动自动下载）
     environment:
@@ -40,8 +41,10 @@ services:
       MYSQL_HOST: mysql
       MYSQL_PORT: "3306"
       MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:-eldercare_root}
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
       MYSQL_DB: eldercare
+      ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:?Set ADMIN_INITIAL_PASSWORD in .env}
+      SEED_DEMO_USERS: ${SEED_DEMO_USERS:-false}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3).status==200 else 1)"]
@@ -67,7 +70,7 @@ services:
       MYSQL_HOST: mysql
       MYSQL_PORT: "3306"
       MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:-eldercare_root}
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
       MYSQL_DB: eldercare
       MONITOR_SOURCE: "rtsp://user:password@摄像头IP:554/stream1"
       MONITOR_PROCESS: "协助卧床老人翻身"

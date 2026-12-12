@@ -47,7 +47,7 @@ def test_login_rejects_wrong_password(client):
 
 
 def test_login_and_me(client):
-    data = login(client, "admin", "admin123")
+    data = login(client, "admin", "test-admin-password-123")
     assert data["token"] and data["user"]["role"] == "admin"
     assert "password_hash" not in data["user"]
     me = client.get("/api/auth/me",
@@ -56,7 +56,7 @@ def test_login_and_me(client):
 
 
 def test_logout_invalidates_token(client):
-    token = login(client, "admin", "admin123")["token"]
+    token = login(client, "admin", "test-admin-password-123")["token"]
     h = {"Authorization": "Bearer " + token}
     assert client.get("/api/auth/me", headers=h).status_code == 200
     assert client.post("/api/auth/logout", headers=h).status_code == 200
@@ -104,7 +104,7 @@ def test_duplicate_username_conflict(client):
 
 def test_session_ttl_expiry(client, shim):
     """过期会话必须失效。"""
-    data = login(client, "admin", "admin123")
+    data = login(client, "admin", "test-admin-password-123")
     token = data["token"]
     shim.execute("UPDATE sessions SET created_at=? WHERE token=?",
                  (int(time.time()) - 30 * 24 * 3600, token))

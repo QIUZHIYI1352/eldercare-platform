@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from backend import auth
 from backend.repositories import actions as actions_repo
+from backend.repositories import devices as devices_repo
 from backend.repositories import motion_capture_records as records_repo
 from backend.repositories import processes as processes_repo
 from backend.repositories import tasks as tasks_repo
@@ -13,6 +14,9 @@ from backend.roles import TEACHER_ROLES
 from backend.schemas.assessment import AssessmentSessionStart, SegmentsUpdate
 from backend.vision.assessment import build_assessment
 from backend.vision.monitor_session import manager
+from backend.vision.session_security import (
+    SessionLimitError, frame_tokens, resolve_request_source,
+)
 from .auth_router import current_user
 from .tasks import STUDENT_ROLES
 
@@ -30,7 +34,10 @@ def _actions_map_for(actions):
 
 @router.post("/sessions")
 def start_session(payload: AssessmentSessionStart, user=Depends(current_user)):
-    source = payload.source
+    try:
+        source = resolve_request_source(payload.device_id, payload.source, devices_repo)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     process_id = payload.process_id
     task_id = payload.task_id
     if task_id:
@@ -52,12 +59,15 @@ def start_session(payload: AssessmentSessionStart, user=Depends(current_user)):
     actions = _load_actions()
     try:
         sid = manager.start(source, process, actions, user["id"], task_id, assess=True)
+    except SessionLimitError as e:
+        raise HTTPException(status_code=429, detail=str(e))
     except Exception:
         # 不回传异常原文，避免泄露内部细节；细节进日志。
         logging.getLogger(__name__).exception("启动动作对比失败")
         raise HTTPException(status_code=500, detail="动作对比启动失败，请查看服务端日志")
-    auth.audit(user, "start_assessment", f"动作对比 流程={process['name']} 源={source}")
-    return {"session_id": sid, "process_id": process["id"],
+    auth.audit(user, "start_assessment", f"动作对比 流程={process['name']} 设备={payload.device_id}")
+    return {"session_id": sid, "frame_token": frame_tokens.issue(sid, user["id"]),
+            "process_id": process["id"],
             "process_name": process["name"]}
 
 
@@ -66,6 +76,8 @@ def stop_session(sid: str, user=Depends(current_user)):
     sess = manager.get(sid)
     if sess is None:
         raise HTTPException(status_code=404, detail="会话不存在或已结束")
+    if user["role"] not in TEACHER_ROLES and sess.user_id != user["id"]:
+        raise HTTPException(status_code=403, detail="无权结束该会话")
     manager.stop(sid)
     record_id = sess.wait_finished(6.0)
     return {"record_id": record_id}
