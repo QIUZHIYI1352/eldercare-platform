@@ -1,17 +1,10 @@
 #!/bin/sh
-# 监控识别容器入口：根据环境变量拼接 monitor.py 启动参数
-set -e
-
-SOURCE="${MONITOR_SOURCE:-0}"
-CMD="python monitor.py --source \"$SOURCE\" --headless"
-
+set -eu
+set -- python monitor.py --source "${MONITOR_SOURCE:-0}" --headless
 if [ "${MONITOR_SAVE:-false}" = "true" ]; then
-  CMD="$CMD --save"
+    set -- "$@" --save
 fi
-
-if [ -n "$MONITOR_PROCESS" ]; then
-  CMD="$CMD --process \"$MONITOR_PROCESS\""
+if [ -n "${MONITOR_PROCESS:-}" ]; then
+    set -- "$@" --process "$MONITOR_PROCESS"
 fi
-
-echo "[monitor-entrypoint] 启动实时监控: $CMD"
-exec /bin/sh -c "$CMD"
+exec "$@"

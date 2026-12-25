@@ -87,7 +87,7 @@ def students_in_class(class_id, query="", sort="name"):
     )
 
 
-def student_records(uid, limit=STUDENT_RECORD_LIMIT):
+def student_records(uid, limit=STUDENT_RECORD_LIMIT, *, teacher=None):
     """某学员的考核记录（挂任务的），带流程名与任务名，最新在前。"""
     return db.query(
         "SELECT c.id, c.score, c.started_at, c.segments, "
@@ -95,9 +95,11 @@ def student_records(uid, limit=STUDENT_RECORD_LIMIT):
         "FROM motion_capture_records c "
         "LEFT JOIN processes p ON c.process_id = p.id "
         "LEFT JOIN tasks t ON c.task_id = t.id "
-        "WHERE c.user_id = ? AND c.task_id <> '' "
+        "LEFT JOIN classes g ON g.id=t.class_id "
+        "WHERE c.user_id = ? AND c.task_id <> '' AND (? IS NULL OR (g.owner_user_id=? "
+        "AND EXISTS (SELECT 1 FROM class_members m WHERE m.class_id=g.id AND m.user_id=c.user_id))) "
         "ORDER BY c.started_at DESC LIMIT ?",
-        (uid, int(limit)),
+        (uid, teacher, teacher, int(limit)),
     )
 
 

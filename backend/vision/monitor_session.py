@@ -21,11 +21,9 @@ except Exception:  # pragma: no cover
 
 from backend.vision.video_source import VideoSource
 from backend.vision.pose_engine import PoseEngine, DEFAULT_RUNNING_MODE
-from backend.vision.action_recognizer import ActionRecognizer
-from backend.vision.sequence_matcher import match_sequence
+from backend.vision.live_steps import LiveSteps
 from backend.vision.template_matcher import features_to_vector, missing_keys
 from backend.vision.state_machine import StateMachineRecognizer
-from backend.vision.person_lock import pick_pair
 from backend.vision import frame_norm
 from backend.vision import feature_guard as guard_mod
 from backend.vision import interaction_features
@@ -68,7 +66,7 @@ def _build_matchers(actions, space, engine_mode=DEFAULT_RUNNING_MODE):
 
 
 class MonitorSession:
-    def __init__(self, source, process, actions, user_id="", task_id="", assess=False):
+    def __init__(self, source, process, actions, user_id="", task_id="", assess=False, uniform="dark"):
         self.source = source
         self.process = process
         self.actions = actions
@@ -78,15 +76,13 @@ class MonitorSession:
         self.record_id = None
         self.record = None
         self._finish_at = 0.0
-        # 规则型动作的「持续满足」状态机（assess 模式下记录起止事件）。
-        # 状态机动作（state_machine）走 StateMachineRecognizer，不进这里；
-        # 序列动作（sequence）走 DTW，同样不进。三者是并列的模板类型。
-        self._rule_state = {
-            a["id"]: {"begin": None, "first_active": None, "active": False}
-            for a in actions
-            if a.get("template_type") not in ("sequence", "state_machine")
-        }
         self.action_map = {a["id"]: a for a in actions}
+        self.live = LiveSteps(process.get("steps", []), self.action_map, uniform)
+        self.steps = self.live.steps
+        # Keep all templates for free monitoring without assigned steps.
+        if self.steps:
+            actions = [a for a in actions if a["id"] in self.live.generic]
+        self._rule_state = self.live.targets
         self.space = matcher_registry.resolve_space()
         _plan = matcher_registry.build(actions, self.space)
         _plan.log()
@@ -94,6 +90,7 @@ class MonitorSession:
         self.seq_matchers = _plan.seq_matchers
         # 状态机动作（扶起 / 协助转移等）：_run_impl 里用双人交互特征驱动。
         self.state_actions = _plan.state_actions
+        self.live.pair_required = bool(self.state_actions)
         self._sm = StateMachineRecognizer()
         _warn_unknown_joints(self.rule_actions)
         # 观测门控：直接从即将参与匹配的 matcher 上取判别维度，不重读一遍模板数据
@@ -105,11 +102,8 @@ class MonitorSession:
                         len(self.obs_gates), obs_guard.VIS_LIMIT)
             for g in self.obs_gates.values():
                 logger.info("    - %s", g.describe())
-        self.step_actions = [s.get("action_id") for s in process.get("steps", [])]
-        self.steps = process.get("steps", [])
-        if assess:
-            self._frames = {"ts": [], "feats": []}
-            self._events = []
+        self._frames = {"ts": [], "feats": []}
+        self._events = self.live.events
 
         self._running = False
         self._finished_at = 0.0
@@ -135,7 +129,7 @@ class MonitorSession:
     def _empty_state(self):
         return {
             "running": True, "error": None, "score": 0.0,
-            "current_step": 0, "completed_steps": [], "missed_steps": [],
+            "current_step": self.steps[0]["order"] if self.steps else -1, "completed_steps": [], "missed_steps": [],
             "steps": [{"order": s["order"], "name": s["name"], "status": "pending"}
                       for s in self.steps],
             "detected_actions": [], "active_actions": [], "record_id": None,
@@ -188,36 +182,13 @@ class MonitorSession:
             self._thread.join(timeout=max(0.0, timeout))
         return self.record_id
 
-    def _frame_idx(self):
-        return len(self._frames["ts"]) - 1
-
-    def _capture_rule_events(self, features, active):
-        """规则型动作：满足起始帧 → 离开帧 作为一个事件。"""
-        from backend.vision.action_recognizer import evaluate_conditions
-        idx = self._frame_idx()
-        active_set = set(active)
-        for aid, st in self._rule_state.items():
-            action = self.action_map[aid]
-            satisfied = evaluate_conditions(features, action.get("conditions") or [])
-            if satisfied and st["begin"] is None:
-                st["begin"] = idx
-            if not satisfied:
-                st["begin"] = None
-            if aid in active_set and not st["active"]:
-                st["active"] = True
-                st["first_active"] = idx
-            elif aid not in active_set and st["active"]:
-                start = st["begin"] if st["begin"] is not None else st["first_active"]
-                end = max(start, idx - 1)
-                self._events.append({"action_id": aid, "start_idx": start, "end_idx": end})
-                st["begin"] = None
-                st["first_active"] = None
-                st["active"] = False
-
     def _save_record(self):
         from backend.vision.assessment import build_assessment
         duration = max(1, int(time.time() - self._start_wall))
-        events = sorted(self._events, key=lambda e: (e["start_idx"], e["end_idx"]))
+        events = self._events
+        for step in self.steps:
+            if step["order"] in self.live.waiting:
+                step["review_hint"] = self.live.waiting[step["order"]]
         actions_map = {a["id"]: a for a in self.actions}
         snapshot, segments, score = build_assessment(
             self.steps, actions_map, events, self._frames)
@@ -303,6 +274,7 @@ class MonitorSession:
             self._running = False
         finally:
             self._finished_at = time.time()
+            self._set_state(running=False, error=self._error)
 
     def _init_aspect_plan(self, frame):
         """按第一帧的尺寸定下宽高比方案，并剔除比例不符的序列模板。
@@ -403,7 +375,6 @@ class MonitorSession:
             self._error = "未安装 opencv，无法启动监控"
             self._running = False
             return
-        recognizer = ActionRecognizer()
         cap = VideoSource(self.source)
         if not cap.open():
             self._error = f"无法打开视频源: {self.source}"
@@ -412,18 +383,14 @@ class MonitorSession:
         # 用视频源的真实帧率初始化：VIDEO 模式据此生成时间戳，
         # 使帧间平滑的时间尺度与实际播放一致。
         # 引擎不可用时 detect() 会返回未检出，循环照常推流画面（视觉是软依赖）。
-        # 状态机动作（扶起/转移）需要「护理员+老人」双人同框：此时开 num_poses=2
-        # 并用 detect_all + pick_pair 锁人；否则保持单人数检测，零额外开销。
-        need_pair = bool(self.state_actions)
+        need_pair = bool(self.state_actions or self.live.review)
         engine = PoseEngine(fps=cap.fps, num_poses=2 if need_pair else 1)
         # 门控按源的真实帧率建：单帧变化量上限要用 dt 换算，
         # 而手机串流实测能从 30fps 掉到 3fps。
         self._guard = guard_mod.FeatureGuard(fps=cap.fps)
 
-        detected_seq = []
-        last_active = set()
-        active_since = {}
-        recent_names = []
+        frame_number = 0
+        last_pose = None
         plan = None      # 宽高比方案：拿到第一帧（知道画面尺寸）之后才能定
 
         while self._running:
@@ -442,29 +409,17 @@ class MonitorSession:
             if str(self.source).isdigit():
                 frame = cv2.flip(frame, 1)
 
-            if need_pair:
-                # 双人同框：锁护理员（深色衣服）+ 老人（最浅色），
-                # 老人侧关键点交给交互特征计算「手↔老人」「老人被抬起」。
-                poses = engine.detect_all(frame)
-                cidx, eidx = pick_pair(frame, poses)
-                if cidx is None:
-                    ok_pose, pts, pts3d = False, [], []
-                    elderly_pts2d = None
-                else:
-                    pts, pts3d = poses[cidx]
-                    ok_pose = bool(pts) and len(pts) >= 33
-                    elderly_pts2d = poses[eidx][0] if eidx is not None else None
-            else:
-                ok_pose, pts, pts3d = engine.detect(frame)
-                elderly_pts2d = None
-            active = []
-            gate_ok = True
+            t = time.time() - self._start_wall
+            ok_pose, pts, pts3d = self.live.detect(engine, frame, t)
+            frame_number += 1
+            rule_feats = {}
             vis = {}
             if ok_pose:
-                # 规则型动作的条件写在**二维特征名**上（trunk_inclination、
-                # left_knee_angle…），而三维特征的键名不同（l_knee_angle…）。
-                # 因此规则判定一律用二维特征，与 FEATURE_SPACE 无关；
-                # 否则切到 3d 空间会让所有规则型动作静默失效。
+                if last_pose is not None and t - last_pose > .4:
+                    self._sm.reset()
+                    for matcher in self.seq_matchers.values():
+                        matcher.reset()
+                last_pose = t
                 feats2d = PoseEngine.compute_features(pts)
                 vis = obs_guard.visibility_map(pts)
                 gate_ok, why, bad = self._guard.check(feats2d, time.time())
@@ -492,9 +447,10 @@ class MonitorSession:
                 if self.assess and space_ok:
                     # TODO(时间轴): 见 start() 的说明——文件源下墙钟会按机器快慢
                     # 失真约 1.8×，此处应先确认为何「先标注不改」再动。
-                    self._frames["ts"].append(round(time.time() - self._start_wall, 3))
-                    self._frames["feats"].append(
-                        features_to_vector(features, self.space).tolist())
+                    self._frames["ts"].append(round(t, 3))
+                    if self.seq_matchers:
+                        self._frames["feats"].append(
+                            features_to_vector(features, self.space).tolist())
                 if gate_ok:
                     # 规则型另作处理：条件是**瞬时阈值**，拿外推值去凑可能凭空
                     # 报出一个动作（误报）。所以失稳帧干脆不参与规则判定——
@@ -506,25 +462,13 @@ class MonitorSession:
                                if pts3d else {})
                     rule_feats = dict(feats3d)
                     rule_feats.update(feats2d)
-                    active = recognizer.update(rule_feats, self.rule_actions)
-                    # 状态机动作（扶起/转移）：在护理员单人身姿特征之上叠加
-                    # 双人交互特征（手↔老人躯干、老人躯干角、老人是否在画面），
-                    # 再按有序状态推进。老人不在画面时交互特征取安全哨兵，
-                    # 状态机会卡在「接触」之前——单人弯腰的误报在结构上被排除。
-                    if self.state_actions:
-                        pair = interaction_features.compute_pair_features(
-                            pts, elderly_pts2d)
+                    if self.state_actions and (not self.assess or space_ok):
                         sm_feats = dict(rule_feats)
-                        sm_feats.update(pair)
-                        for aid in self._sm.update(
-                                sm_feats, self.state_actions, now_ts=time.time()):
-                            detected_seq.append(aid)
-                            recent_names.append(self.action_map[aid]["name"])
-                            if self.assess:
-                                idx = self._frame_idx()
-                                self._events.append(
-                                    {"action_id": aid, "start_idx": idx,
-                                     "end_idx": idx})
+                        sm_feats.update(interaction_features.compute_pair_features(
+                            pts, self.live.elder))
+                        for aid in self._sm.update(sm_feats, self.state_actions, now_ts=time.time()):
+                            idx = len(self._frames["ts"]) - 1 if self.assess else frame_number
+                            self._events.append({"action_id": aid, "start_idx": idx, "end_idx": idx})
                 if space_ok:
                     miss = missing_keys(features, self.space)
                     if miss:
@@ -545,48 +489,22 @@ class MonitorSession:
                             vec = features_to_vector(features, self.space, m.exclude)
                             dist, hit = m.update(vec)
                             if hit:
-                                detected_seq.append(aid)
-                                recent_names.append(self.action_map[aid]["name"])
-                                if self.assess:
-                                    idx = self._frame_idx()
-                                    start = max(0, idx - m.template_len + 1)
-                                    self._events.append(
-                                        {"action_id": aid, "start_idx": start,
-                                         "end_idx": idx})
-                if self.assess and space_ok:
-                    self._capture_rule_events(features, active)
-
-            active_set = set(active)
-            for aid in active_set - last_active:
-                active_since[aid] = time.time()
-            for aid in last_active - active_set:
-                if aid in active_since:
-                    detected_seq.append(aid)
-                    recent_names.append(self.action_map[aid]["name"])
-                active_since.pop(aid, None)
-            last_active = active_set
-
-            result = match_sequence(self.step_actions, detected_seq)
-            completed = set(result["completed_steps"])
-            missed = set(result["missed_steps"])
-
-            engine.draw(frame, pts) if ok_pose else None
+                                idx = len(self._frames["ts"]) - 1 if self.assess else frame_number
+                                self._events.append({"action_id": aid,
+                                                     "start_idx": max(0, idx-m.template_len+1),
+                                                     "end_idx": idx})
+            idx = len(self._frames["ts"]) - 1 if self.assess else frame_number
+            active = self.live.rules(t, pts, rule_feats, self.rule_actions, idx)
+            self.live.collect(self._frames["ts"])
+            result = self.live.status()
+            if ok_pose:
+                engine.draw(frame, pts)
             self._publish_jpeg(frame)
-
-            steps_status = [{
-                "order": s["order"], "name": s["name"],
-                "status": ("done" if s["order"] in completed
-                           else "current" if s["order"] == result["current_step"]
-                           else "miss" if s["order"] in missed else "pending"),
-            } for s in self.steps]
-
-            self._set_state(
-                score=result["score"], current_step=result["current_step"],
-                completed_steps=sorted(completed), missed_steps=missed,
-                steps=steps_status,
-                detected_actions=recent_names[-8:],
-                active_actions=[self.action_map[a]["name"] for a in active],
-            )
+            names = [self.live.labels.get(e.get("evidence")) or
+                     self.action_map.get(e["action_id"], {}).get("name", "")
+                     for e in self._events[-8:]]
+            self._set_state(**result, detected_actions=names,
+                            active_actions=[self.action_map[a]["name"] for a in active])
 
             # 停留时长 / 离屏时长 / 预警级别（供教师看板使用）
             # TODO(时间轴): 同 start() 的说明——文件源下这两项按墙钟计会失真约 1.8×。
@@ -617,10 +535,10 @@ class MonitorSession:
             if self._finish_at and time.time() >= self._finish_at:
                 break
 
-        if self.assess:
-            self._save_record()
         cap.release()
         engine.close()
+        if self.assess and (self._events or self.live.waiting):
+            self._save_record()
         self._set_state(running=False)
         self._running = False
 
@@ -638,7 +556,7 @@ class SessionManager:
             cls._instance = cls()
         return cls._instance
 
-    def start(self, source, process, actions, user_id="", task_id="", assess=False):
+    def start(self, source, process, actions, user_id="", task_id="", assess=False, uniform="dark"):
         with self._lock:
             self._prune_finished_locked()
             active = [s for s in self._sessions.values()
@@ -648,7 +566,7 @@ class SessionManager:
             if user_id and sum(1 for s in active if s.user_id == user_id) >= MAX_ACTIVE_SESSIONS_PER_USER:
                 raise SessionLimitError("你已达到同时运行的识别会话上限")
             sid = "sess_" + uuid.uuid4().hex[:12]
-            sess = MonitorSession(source, process, actions, user_id, task_id, assess)
+            sess = MonitorSession(source, process, actions, user_id, task_id, assess, uniform)
             self._sessions[sid] = sess
             try:
                 sess.start()

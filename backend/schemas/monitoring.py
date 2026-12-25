@@ -28,4 +28,5 @@ class MonitorSessionStart(RequestModel):
     # Backward compatibility for clients that still send the local camera default.
     # Arbitrary source strings are rejected by the route.
     source: str = "0"
+    uniform: str = Field(default="dark", pattern="^(dark|light)$")
     process_id: str = Field(min_length=1)

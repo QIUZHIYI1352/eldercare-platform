@@ -12,6 +12,9 @@ env/
 
 # 运行时数据（数据库、下载的模型，首次启动自动生成/下载）
 data/
+.env
+.env.local
+*.key
 models/
 *.db
 *.db-wal

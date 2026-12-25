@@ -16,5 +16,6 @@ mediapipe>=1.0
 # ---- 数据层（必装）----
 # 数据层已从 SQLite 切换为 MySQL 8
 PyMySQL>=1.1
+cryptography>=42
 
 # 开发/测试用的额外依赖见 requirements-dev.txt

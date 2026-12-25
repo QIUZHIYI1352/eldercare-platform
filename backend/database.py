@@ -302,7 +302,8 @@ def init_db():
     _ensure_database()
     conn = get_conn()
     try:
-        for stmt in split_script(_DDL):
+        from backend.repositories.studio import DDL
+        for stmt in split_script(_DDL + "\n" + DDL):
             with conn.cursor() as cur:
                 cur.execute(stmt)
         _ensure_columns(conn, "training_records",

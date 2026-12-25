@@ -423,21 +423,20 @@ def test_monitor_session_frame_requires_authorization(client, no_camera):
     try:
         # 无令牌 → 401
         assert client.get(f"/api/monitoring/sessions/{sid}/frame").status_code == 401
-        # 其他学员 → 403
-        tok = other["Authorization"].split(" ")[1]
-        assert client.get(
-            f"/api/monitoring/sessions/{sid}/frame?token={tok}").status_code == 403
-        # 本人 → 鉴权通过（没有 opencv 时无画面帧，返回 404 而不是 401/403）
-        tok = stu["Authorization"].split(" ")[1]
-        assert client.get(
-            f"/api/monitoring/sessions/{sid}/frame?token={tok}").status_code == 404
-        # 管理员可查看任意会话
-        tok = as_admin(client)["Authorization"].split(" ")[1]
-        assert client.get(
-            f"/api/monitoring/sessions/{sid}/frame?token={tok}").status_code == 404
-        # 不存在的会话
-        assert client.get(
-            f"/api/monitoring/sessions/sess_nope/frame?token={tok}").status_code == 404
+        path = f"/api/monitoring/sessions/{sid}"
+        assert client.get(path + "/frame-token", headers=other).status_code == 403
+        assert client.get(path + "/frame-token", headers=as_teacher(client)).status_code == 403
+        assert client.get(path + "/frame", params={"token": "legacy"}).status_code == 401
+        assert client.get(path + "/frame", params={"frame_token": "invalid"}).status_code == 401
+        # 无摄像头，授权成功后只能得到“暂无画面帧”。
+        owner_token = r.json()["frame_token"]
+        assert client.get(path + "/frame", params={"frame_token": owner_token}).status_code == 404
+        admin = client.get(path + "/frame-token", headers=as_admin(client))
+        assert admin.status_code == 200 and admin.headers["cache-control"] == "no-store"
+        admin_token = admin.json()["frame_token"]
+        assert admin_token != owner_token
+        assert client.get(path + "/frame", params={"frame_token": admin_token}).status_code == 404
+        assert client.get("/api/monitoring/sessions/sess_nope/frame").status_code == 404
     finally:
         client.delete(f"/api/monitoring/sessions/{sid}", headers=stu)
 
@@ -447,8 +446,7 @@ def test_monitor_session_state_and_stop_require_ownership(client, no_camera):
 
     于是任一登录用户都能读到他人会话状态、甚至终止他人的监考会话；
     再配合 GET /sessions 返回**全部** session id，越权链路是闭合的
-    （列出 id → 读状态 / 终止他人监考）。教师与管理员仍可跨用户查看，
-    因为教学看板需要它。
+    （列出 id → 读状态 / 终止他人监考）。班级教师仅能查看所带班级的任务会话。
     """
     stu = as_student(client, "nurse001")
     other = as_student(client, "caregiver001")
@@ -471,9 +469,9 @@ def test_monitor_session_state_and_stop_require_ownership(client, no_camera):
                           headers=stu).status_code == 200
         assert sid in client.get("/api/monitoring/sessions",
                                  headers=stu).json()["items"]
-        # 教师/管理员：可跨用户查看（教学看板）
+        # 独立练习未绑定班级任务，教师不可访问，管理员仍有权限。
         assert client.get(f"/api/monitoring/sessions/{sid}/state",
-                          headers=as_teacher(client)).status_code == 200
+                          headers=as_teacher(client)).status_code == 403
         assert client.get(f"/api/monitoring/sessions/{sid}/state",
                           headers=as_admin(client)).status_code == 200
         # 不存在的会话仍然是 404 而不是 403

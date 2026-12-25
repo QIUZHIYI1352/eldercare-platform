@@ -11,6 +11,7 @@ from backend.repositories import motion_capture_records as records_repo
 from backend.repositories import processes as processes_repo
 from backend.repositories import tasks as tasks_repo
 from backend.roles import TEACHER_ROLES
+from backend.repositories.scope import can_read
 from backend.schemas.assessment import AssessmentSessionStart, SegmentsUpdate
 from backend.vision.assessment import build_assessment
 from backend.vision.monitor_session import manager
@@ -58,7 +59,7 @@ def start_session(payload: AssessmentSessionStart, user=Depends(current_user)):
             raise HTTPException(status_code=400, detail="请选择有效的护理流程")
     actions = _load_actions()
     try:
-        sid = manager.start(source, process, actions, user["id"], task_id, assess=True)
+        sid = manager.start(source, process, actions, user["id"], task_id, assess=True, uniform=payload.uniform)
     except SessionLimitError as e:
         raise HTTPException(status_code=429, detail=str(e))
     except Exception:
@@ -76,8 +77,8 @@ def stop_session(sid: str, user=Depends(current_user)):
     sess = manager.get(sid)
     if sess is None:
         raise HTTPException(status_code=404, detail="会话不存在或已结束")
-    if user["role"] not in TEACHER_ROLES and sess.user_id != user["id"]:
-        raise HTTPException(status_code=403, detail="无权结束该会话")
+    if not can_read(user, sess.user_id, getattr(sess, "task_id", "")):
+        raise HTTPException(403, "无权结束本次考核")
     manager.stop(sid)
     record_id = sess.wait_finished(6.0)
     return {"record_id": record_id}
@@ -85,9 +86,7 @@ def stop_session(sid: str, user=Depends(current_user)):
 
 @router.get("/records")
 def list_records(user=Depends(current_user)):
-    # 教师看全部（user_id=None），其余只看自己的。
-    viewer = None if user["role"] in TEACHER_ROLES else user["id"]
-    rows = records_repo.list_recent(viewer)
+    rows = records_repo.list_recent(viewer=user)
     for r in rows:
         r["user_name"] = auth.mask_info(r.get("user_name") or "")
     return {"items": rows}
@@ -98,7 +97,7 @@ def get_record(rid: str, user=Depends(current_user)):
     row = records_repo.get_detail(rid)
     if not row:
         raise HTTPException(status_code=404, detail="记录不存在")
-    if user["role"] not in TEACHER_ROLES and row["user_id"] != user["id"]:
+    if not can_read(user, row["user_id"], row.get("task_id")):
         raise HTTPException(status_code=403, detail="无权查看该记录")
     row.pop("frames", None)
     if user["role"] not in TEACHER_ROLES:
@@ -122,7 +121,7 @@ def update_segments(rid: str, payload: SegmentsUpdate, user=Depends(current_user
     row = records_repo.get(rid)
     if not row:
         raise HTTPException(status_code=404, detail="记录不存在")
-    if user["role"] not in TEACHER_ROLES and row["user_id"] != user["id"]:
+    if not can_read(user, row["user_id"], row.get("task_id")):
         raise HTTPException(status_code=403, detail="无权修改该记录")
 
     frames = row["frames"]
@@ -148,7 +147,7 @@ def update_segments(rid: str, payload: SegmentsUpdate, user=Depends(current_user
 
     actions = _actions_map_for(_load_actions())
     events = sorted(
-        ({"action_id": s["action_id"], "start_idx": s["start_idx"],
+        ({"action_id": s["action_id"], "evidence": s.get("evidence"), "start_idx": s["start_idx"],
           "end_idx": s["end_idx"]}
          for s in segments if s["start_idx"] is not None),
         key=lambda e: (e["start_idx"], e["end_idx"]),

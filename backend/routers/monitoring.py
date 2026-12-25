@@ -11,7 +11,8 @@ from backend.repositories import actions as actions_repo
 from backend.repositories import devices as devices_repo
 from backend.repositories import monitoring_records as records_repo
 from backend.repositories import processes as processes_repo
-from backend.roles import VIEW_ALL_SESSIONS_ROLES
+from backend.repositories.scope import can_read
+from backend.roles import ADMIN
 from backend.schemas.monitoring import (MonitorSessionStart,
                                         MonitoringRecordCreate,
                                         MonitoringRecordFinish)
@@ -26,7 +27,7 @@ router = APIRouter(prefix="/api/monitoring", tags=["monitoring"])
 
 @router.get("/records")
 def list_records(user=Depends(current_user)):
-    viewer = None if user["role"] in VIEW_ALL_SESSIONS_ROLES else user["id"]
+    viewer = None if user["role"] == ADMIN else user["id"]
     return {"items": records_repo.list_recent(user_id=viewer)}
 
 
@@ -45,7 +46,7 @@ def finish_record(rid: str, payload: MonitoringRecordFinish, user=Depends(curren
     row = records_repo.get(rid)
     if not row:
         raise HTTPException(status_code=404, detail="监控记录不存在")
-    if user["role"] not in VIEW_ALL_SESSIONS_ROLES and row["user_id"] != user["id"]:
+    if not can_read(user, row["user_id"]):
         raise HTTPException(status_code=403, detail="无权修改该记录")
     if row["status"] != "running":
         raise HTTPException(status_code=409, detail="该监控记录已结束")
@@ -88,7 +89,7 @@ def start_session(payload: MonitorSessionStart, user=Depends(current_user)):
         raise HTTPException(status_code=400, detail="请选择有效的护理流程")
     actions = actions_repo.list_all()
     try:
-        sid = manager.start(source, process, actions, user["id"])
+        sid = manager.start(source, process, actions, user["id"], uniform=payload.uniform)
     except SessionLimitError as e:
         raise HTTPException(status_code=429, detail=str(e))
     except Exception:
@@ -103,29 +104,28 @@ def start_session(payload: MonitorSessionStart, user=Depends(current_user)):
 def list_sessions(user=Depends(current_user)):
     """列出可访问的会话 id。
 
-    非教师/管理员只看到自己发起的：此前它返回**全部** session id，
+    教师仅可查看本人或所带班级任务，学员只看到自己发起的：此前它返回**全部** session id，
     等于把「谁都能拿到 id」这个前提送给调用方，上面两道归属校验也就形同虚设。
     """
-    can_view_all = user["role"] in VIEW_ALL_SESSIONS_ROLES
     items = []
     for sid in manager.list_sessions():
         sess = manager.get(sid)
         if sess is None:
             continue
-        if can_view_all or sess.user_id == user["id"]:
+        if can_read(user, sess.user_id, getattr(sess, "task_id", "")):
             items.append(sid)
     return {"items": items}
 
 
 def _check_session_access(sess, user):
-    """会话归属校验：非教师/管理员只能访问自己发起的会话。
+    """会话归属校验：个人练习仅限本人或管理员，教师仅可额外访问本人班级任务。
 
     原先只有画面接口做了这个校验，`/state` 与 `DELETE` 只校验「已登录」——
     于是任一登录用户都能读到他人会话状态、甚至终止他人的监考会话；
     再配合 GET /sessions 返回全部 session id，越权链路是完全闭合的。
     这里把三处收敛到同一个判定上。
     """
-    if user["role"] not in VIEW_ALL_SESSIONS_ROLES and sess.user_id != user["id"]:
+    if not can_read(user, sess.user_id, getattr(sess, "task_id", "")):
         raise HTTPException(status_code=403, detail="无权访问该会话")
 
 

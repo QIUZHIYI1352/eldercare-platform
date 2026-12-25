@@ -10,9 +10,9 @@ import config
 from backend import auth
 from backend import database as db
 from backend.routers import (auth_router, users, processes, actions,
-                             devices, monitoring, training, privacy, assessment,
+                             devices, monitoring, training, privacy, assessment, care_review,
                              classes, tasks, dashboard, messages, phone_cam,
-                             follow)
+                             follow, studio)
 
 
 @asynccontextmanager
@@ -60,6 +60,8 @@ app.include_router(monitoring.router)
 app.include_router(training.router)
 app.include_router(privacy.router)
 app.include_router(assessment.router)
+app.include_router(care_review.router)
+app.include_router(studio.router)
 app.include_router(classes.router)
 app.include_router(tasks.router)
 app.include_router(dashboard.router)

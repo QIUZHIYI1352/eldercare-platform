@@ -8,6 +8,15 @@ __pycache__/
 .git/
 .gitignore
 data/
+.env
+.env.*
+.workbuddy/
+*.sql
+*.sql.gz
+*.mp4
+*.key
+*.log
+media/
 models/
 .venv/
 venv/

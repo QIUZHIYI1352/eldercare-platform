@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from backend import auth
 from backend import database as db
 from backend.repositories import classes as classes_repo
+from backend.repositories.scope import can_read
 from backend.repositories import dashboard as dashboard_repo
 from backend.repositories import settings as settings_repo
 from backend.repositories import users as users_repo
@@ -55,7 +56,7 @@ def _live_sessions(user, is_admin):
             t = dashboard_repo.task_owner_info(sess.task_id)
             if not t:
                 continue
-            if not is_admin and t["owner"] != user["id"]:
+            if not can_read(user, sess.user_id, sess.task_id):
                 continue
             task_name, class_name = t["title"], t["class_name"]
         elif not is_admin:
@@ -146,7 +147,7 @@ def student_records(uid: str, user=Depends(current_user)):
     _teacher_only(user)
     if user["role"] != "admin" and not classes_repo.shares_teacher(uid, user["id"]):
         raise HTTPException(status_code=403, detail="该学员不在你的班级中")
-    rows = dashboard_repo.student_records(uid)
+    rows = dashboard_repo.student_records(uid, teacher=None if user["role"] == "admin" else user["id"])
     for r in rows:
         r["missed"], r["order_errors"] = _segment_counts(r)
         r.pop("segments", None)

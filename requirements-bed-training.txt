@@ -1,0 +1,12 @@
+# Dedicated offline training environment. Tested with Python 3.10 and CUDA 12.4.
+# Install the CUDA wheels for torch and torchvision appropriate for the workstation.
+torch==2.6.0
+torchvision==0.21.0
+numpy>=1.26,<2.3
+opencv-python>=4.10
+onnx==1.17.0
+protobuf>=4.25,<6
+ultralytics==8.3.235
+# CLIP export uses pkg_resources in the offline environment.
+setuptools==69.5.1
+openai-clip==1.0.1

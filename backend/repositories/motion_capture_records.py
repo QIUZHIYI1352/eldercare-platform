@@ -70,7 +70,7 @@ def _decode_full(row):
     return row
 
 
-def list_recent(user_id=None, limit=DEFAULT_LIST_LIMIT):
+def list_recent(user_id=None, limit=DEFAULT_LIST_LIMIT, *, viewer=None):
     """最近若干条，带 user_name / process_name 与派生统计。
 
     `user_id=None` 表示教师侧看全部；否则只返回该用户的。
@@ -79,7 +79,10 @@ def list_recent(user_id=None, limit=DEFAULT_LIST_LIMIT):
     再数一遍不算错，但两处各数一遍迟早分叉。
     """
     where, params = ("", ())
-    if user_id is not None:
+    if viewer is not None:
+        from backend.repositories.scope import visible
+        where, params = visible(viewer, "c")
+    elif user_id is not None:
         where, params = ("WHERE c.user_id = ?", (user_id,))
     rows = db.query(
         "SELECT c.id, c.user_id, u.name AS user_name, c.process_id, "

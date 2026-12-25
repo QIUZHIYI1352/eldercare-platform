@@ -10,8 +10,14 @@ import numpy as np
 from backend.vision.template_matcher import dtw_distance
 
 
-def classify_steps(step_actions, events):
+def classify_steps(step_actions, events, by_step=False):
     """events: [{action_id, start_idx, end_idx}, ...]（按时间升序）"""
+    def key(item):
+        return (item.get("action_id"), item.get("evidence"))
+
+    if by_step:
+        step_actions = [key(s) for s in step_actions]
+    event_keys = [key(e) if by_step else e["action_id"] for e in events]
     m = len(events)
     used = [False] * m
     ptr = 0
@@ -19,7 +25,7 @@ def classify_steps(step_actions, events):
     for order, aid in enumerate(step_actions, 1):
         ev_idx = None
         for j in range(ptr, m):
-            if not used[j] and events[j]["action_id"] == aid:
+            if not used[j] and event_keys[j] == aid:
                 ev_idx = j
                 break
         if ev_idx is not None:
@@ -36,7 +42,7 @@ def classify_steps(step_actions, events):
             continue
         ev_idx = None
         for j in range(m):
-            if not used[j] and events[j]["action_id"] == o["action_id"]:
+            if not used[j] and event_keys[j] == o["action_id"]:
                 ev_idx = j
                 break
         if ev_idx is not None:
@@ -77,8 +83,7 @@ def build_assessment(steps, actions_map, events, frames):
     frames: {"ts": [...], "feats": [[16 维], ...]}
     返回 (steps_snapshot, segments, score)。
     """
-    step_actions = [s["action_id"] for s in steps]
-    outcomes = classify_steps(step_actions, events)
+    outcomes = classify_steps(steps, events, by_step=True)
     ts = frames.get("ts") or []
     feats = frames.get("feats") or []
 
@@ -86,7 +91,9 @@ def build_assessment(steps, actions_map, events, frames):
     segments = []
     for step, outcome in zip(steps, outcomes):
         action = actions_map.get(step["action_id"]) or {}
-        template = _template_of(action)
+        template = None if step.get("evidence") else _template_of(action)
+        if step.get("evidence") and outcome["result"] == "missed":
+            outcome["result"] = "review" if step.get("review_hint") else "unobserved"
         td = action.get("template_data") or {}
         threshold = float(td.get("threshold", 8.0))
         ev_idx = outcome["event_index"]
@@ -96,6 +103,9 @@ def build_assessment(steps, actions_map, events, frames):
                "start_ts": None, "end_ts": None, "dist": None,
                "score": None, "comparable": bool(template)}
 
+        if step.get("evidence"):
+            seg["evidence"] = step["evidence"]
+            seg["review_hint"] = step.get("review_hint")
         if ev_idx is not None and 0 <= ev_idx < len(events):
             ev = events[ev_idx]
             start, end = ev["start_idx"], ev["end_idx"]
@@ -121,5 +131,6 @@ def build_assessment(steps, actions_map, events, frames):
 
     score = round(sum(scored) / len(scored), 1) if scored else None
     snapshot = [{"order": s["order"], "name": s.get("name", ""),
-                 "action_id": s.get("action_id", "")} for s in steps]
+                 "action_id": s.get("action_id", ""),
+                 **{k: s[k] for k in ("evidence", "review_hint") if k in s}} for s in steps]
     return snapshot, segments, score

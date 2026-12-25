@@ -73,6 +73,8 @@ const App = {
     this.forceLogout();
   },
   forceLogout() {
+    Studio.dispose();
+    CareReview.dispose();
     this.state.token = null; this.state.user = null;
     document.getElementById("login-view").classList.remove("hidden");
     document.getElementById("app-view").classList.add("hidden");
@@ -84,7 +86,7 @@ const App = {
     const role = this.state.user && this.state.user.role;
     const isTeacher = role === "admin" || role === "elderly_service_teacher";
     const wantTv = new URLSearchParams(location.search).get("tv") === "1";
-    this.go(wantTv && isTeacher ? "tv" : isTeacher ? "live" : "mytasks");
+    this.go(wantTv && isTeacher ? "tv" : "studio");
     this.checkVision();
   },
   async checkVision() {
@@ -112,6 +114,7 @@ const App = {
     if (isTeacher) {
       const groups = [
         { title: "教学", items: [
+          { key: "studio", label: "三师实训" },
           { key: "live", label: "教学看板" },
           { key: "archive", label: "学员档案" },
           { key: "messages", label: "消息" }] },
@@ -136,6 +139,7 @@ const App = {
     }
     if (isStudent) {
       return [{ title: "学习", items: [
+        { key: "studio", label: "三师实训" },
         { key: "mytasks", label: "我的任务" },
         { key: "follow", label: "跟练参照" },
         { key: "assessment", label: "动作对比" },
@@ -153,12 +157,14 @@ const App = {
         `<div class="nav-item" data-view="${i.key}" onclick="App.go('${i.key}')">
           <span>${i.label}</span></div>`).join("")).join("");
     const ub = document.getElementById("user-badge");
-    ub.innerHTML = `<div class="uname">${this.state.user.name}</div>
+    ub.innerHTML = `<div class="uname">${this.esc(this.state.user.name)}</div>
       <div class="urole">${this.roleNames[this.state.user.role] || this.state.user.role}</div>`;
     this.refreshUnread();
   },
   go(view) {
+    Studio.dispose();
     this.state.view = view;
+    CareReview.dispose();
     document.body.classList.toggle("tv-mode", view === "tv");
     if (view !== "tv" && this._tvTimer) { clearInterval(this._tvTimer); this._tvTimer = null; }
     if (view !== "live" && this._liveTimer) {
@@ -169,7 +175,7 @@ const App = {
     if (view !== "follow" && this.state.followSession) this.stopFollow(true);
     document.querySelectorAll(".nav-item").forEach(el =>
       el.classList.toggle("active", el.dataset.view === view));
-    const titles = { dashboard: "仪表盘", processes: "护理流程管理", actions: "动作模板管理",
+    const titles = { studio: "三师实训", dashboard: "仪表盘", processes: "护理流程管理", actions: "动作模板管理",
       devices: "监控设备管理", monitoring: "实时监管", assessment: "动作对比", training: "培训记录",
       follow: "跟练参照",
       classes: "班级管理", tasks: "任务发布", mytasks: "我的任务",
@@ -178,6 +184,7 @@ const App = {
       users: "用户管理", privacy: "隐私安全" };
     document.getElementById("page-title").textContent = titles[view] || view;
     const views = {
+      studio: () => Studio.home(),
       dashboard: () => this.renderDashboard(), processes: () => this.renderProcesses(),
       actions: () => this.renderActions(), devices: () => this.renderDevices(),
       monitoring: () => this.renderMonitoring(), assessment: () => this.renderAssessment(),
@@ -602,6 +609,8 @@ const App = {
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
               <b>操作步骤状态</b><span id="mon-score" class="tag tag-gray">完成度 --</span>
             </div>
+            <label>护理员服装 <select id="mon-uniform"><option value="dark">较深色</option><option value="light">较浅色</option></select></label>
+            <p id="mon-note" style="margin:10px 0;color:var(--muted)">双人动作需同时拍到护理员和被照护者，静止姿势不计进度。</p>
             <div id="mon-steps" class="step-list">
               <div class="empty">开始监控后实时显示步骤完成情况</div>
             </div>
@@ -706,13 +715,15 @@ const App = {
     const processId = document.getElementById("mon-process").value;
     if (!processId) { alert("请先选择护理流程"); return; }
     try {
-      const data = await this.api("/api/monitoring/sessions", "POST", { device_id: deviceId, process_id: processId });
+      const data = await this.api("/api/monitoring/sessions", "POST", { device_id: deviceId, process_id: processId, uniform: document.getElementById("mon-uniform").value });
       this.state.monSession = data.session_id;
       this.state.monFrameToken = data.frame_token;
       const img = document.getElementById("mon-stream");
       img.style.display = "block";
       document.getElementById("mon-placeholder").style.display = "none";
-      document.getElementById("mon-start").disabled = true;
+      for (const field of ["start","uniform","process","device"]) document.getElementById("mon-" + field).disabled = true;
+      document.getElementById("mon-steps").textContent = "正在确认画面…";
+      document.getElementById("mon-score").textContent = "进度 0%";
       document.getElementById("mon-stop").disabled = false;
       document.getElementById("mon-status").className = "tag tag-green";
       document.getElementById("mon-status").textContent = "监控中";
@@ -746,6 +757,10 @@ const App = {
     if (img) { img.style.display = "none"; img.src = ""; }
     const ph = document.getElementById("mon-placeholder");
     if (ph) ph.style.display = "";
+    for (const field of ["uniform","process","device"]) {
+      const el = document.getElementById("mon-" + field);
+      if (el) el.disabled = false;
+    }
     const st = document.getElementById("mon-start");
     if (st) st.disabled = false;
     const sp = document.getElementById("mon-stop");
@@ -761,6 +776,7 @@ const App = {
       if (!sid) { clearInterval(this._monTimer); this._monTimer = null; return; }
       try {
         const s = await this.api("/api/monitoring/sessions/" + sid + "/state");
+        if (sid !== this.state.monSession || this.state.assessMode) return;
         this.renderMonitorState(s);
         if (s.running === false) this.stopMonitor(true);
       } catch (e) { /* 会话可能已结束 */ }
@@ -776,22 +792,7 @@ const App = {
       if (img) { img.style.display = "none"; img.src = ""; }
       return;
     }
-    const scoreEl = document.getElementById("mon-score");
-    if (scoreEl) {
-      scoreEl.textContent = "完成度 " + (s.score != null ? s.score + "%" : "--");
-      scoreEl.className = "tag " + (s.score >= 80 ? "tag-green" : s.score >= 60 ? "tag-amber" : "tag-red");
-    }
-    const stepsEl = document.getElementById("mon-steps");
-    if (stepsEl && s.steps) {
-      stepsEl.innerHTML = s.steps.map(st => {
-        const cls = st.status === "done" ? "done" : st.status === "miss" ? "miss"
-          : st.status === "current" ? "current" : "";
-        const label = st.status === "done" ? "已完成" : st.status === "miss" ? "漏步"
-          : st.status === "current" ? "当前" : "待执行";
-        return `<div class="step-item ${cls}"><span class="order">${st.order}</span>
-          <span>${this.esc(st.name)}</span><span style="margin-left:auto;font-size:12px;color:var(--muted)">${label}</span></div>`;
-      }).join("");
-    }
+    this.renderLiveSteps("mon", s);
     const detEl = document.getElementById("mon-detected");
     if (detEl) detEl.textContent = (s.detected_actions || []).join(" → ") || "-";
   },
@@ -997,8 +998,9 @@ const App = {
     window._reportFrom = taskMode ? "mytasks" : "assessment";
     const headerTitle = taskMode
       ? `任务练习：${this.esc(this.state.taskTitle || "")}`
-      : "动作对比（摄像头采集 → 自动评分）";
+      : "摄像头实时练习（按步骤核对动作）";
     c.innerHTML = `
+      ${taskMode ? "" : '<section id="care-review" class="card"></section>'}
       <div class="card">
         <div class="card-head"><h3>${headerTitle}</h3>
           <span id="as-status" class="tag tag-gray">未开始</span></div>
@@ -1021,6 +1023,8 @@ const App = {
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
               <b>步骤状态</b><span id="as-score" class="tag tag-gray">完成度 --</span>
             </div>
+            <label>护理员服装 <select id="as-uniform"><option value="dark">较深色</option><option value="light">较浅色</option></select></label>
+            <p id="as-note" style="margin:10px 0;color:var(--muted)">双人动作需同时拍到护理员和被照护者，静止姿势不计进度。</p>
             <div id="as-steps" class="step-list"><div class="empty">开始后实时显示</div></div>
           </div>
         </div>
@@ -1035,8 +1039,10 @@ const App = {
         <td>${new Date((r.started_at || 0) * 1000).toLocaleString()}</td>
         <td><button class="btn btn-sm btn-primary" onclick="App.renderAssessmentReport('${r.id}')">查看报告</button></td>
       </tr>`).join("") : `<tr><td colspan="6">${this.emptyHtml("暂无对比记录")}</td></tr>`}</tbody></table></div>`;
+    if (!taskMode) CareReview.mount(this, procs.items);
   },
   async startAssessment() {
+    CareReview.stop();
     const processId = document.getElementById("as-process").value;
     const deviceId = document.getElementById("as-device").value || "0";
     const taskMode = !!this.state.taskId;
@@ -1044,6 +1050,7 @@ const App = {
     try {
       const body = taskMode ? { task_id: this.state.taskId, device_id: deviceId }
         : { device_id: deviceId, process_id: processId };
+      body.uniform = document.getElementById("as-uniform").value;
       const data = await this.api("/api/assessment/sessions", "POST", body);
       this.state.monSession = data.session_id;
       this.state.monFrameToken = data.frame_token;
@@ -1051,7 +1058,9 @@ const App = {
       const img = document.getElementById("as-stream");
       img.style.display = "block";
       document.getElementById("as-placeholder").style.display = "none";
-      document.getElementById("as-start").disabled = true;
+      for (const field of ["start","uniform","process","device"]) document.getElementById("as-" + field).disabled = true;
+      document.getElementById("as-steps").textContent = "正在确认画面…";
+      document.getElementById("as-score").textContent = "进度 0%";
       document.getElementById("as-stop").disabled = false;
       document.getElementById("as-status").className = "tag tag-green";
       document.getElementById("as-status").textContent = "采集中";
@@ -1081,6 +1090,10 @@ const App = {
     if (img) { img.style.display = "none"; img.src = ""; }
     const ph = document.getElementById("as-placeholder");
     if (ph) ph.style.display = "";
+    for (const field of ["uniform","process","device"]) {
+      const el = document.getElementById("as-" + field);
+      if (el) el.disabled = false;
+    }
     const st = document.getElementById("as-start");
     if (st) st.disabled = false;
     const sp = document.getElementById("as-stop");
@@ -1088,6 +1101,11 @@ const App = {
     const ms = document.getElementById("as-status");
     if (ms) { ms.className = "tag tag-gray"; ms.textContent = "未开始"; }
     if (recordId) this.renderAssessmentReport(recordId);
+    else if (ms) {
+      ms.textContent = "已结束 · 无有效记录";
+      document.getElementById("as-score").textContent = "匹配 0%";
+      document.getElementById("as-steps").textContent = "未保存记录";
+    }
   },
   pollAssessment() {
     if (this._asTimer) clearInterval(this._asTimer);
@@ -1096,6 +1114,7 @@ const App = {
       if (!sid) { clearInterval(this._asTimer); this._asTimer = null; return; }
       try {
         const s = await this.api("/api/monitoring/sessions/" + sid + "/state");
+        if (sid !== this.state.monSession || !this.state.assessMode) return;
         this.renderAssessmentState(s);
         if (s.running === false) {
           this.stopAssessment();
@@ -1113,24 +1132,25 @@ const App = {
       if (img) { img.style.display = "none"; img.src = ""; }
       return;
     }
-    const scoreEl = document.getElementById("as-score");
-    if (scoreEl) {
-      scoreEl.textContent = "完成度 " + (s.score != null ? s.score + "%" : "--");
-      scoreEl.className = "tag " + (s.score >= 80 ? "tag-green" : s.score >= 60 ? "tag-amber" : "tag-red");
-    }
-    const stepsEl = document.getElementById("as-steps");
-    if (stepsEl && s.steps) {
-      stepsEl.innerHTML = s.steps.map(st => {
-        const cls = st.status === "done" ? "done" : st.status === "miss" ? "miss"
-          : st.status === "current" ? "current" : "";
-        const label = st.status === "done" ? "已完成" : st.status === "miss" ? "漏步"
-          : st.status === "current" ? "当前" : "待执行";
-        return `<div class="step-item ${cls}"><span class="order">${st.order}</span>
-          <span>${this.esc(st.name)}</span><span style="margin-left:auto;font-size:12px;color:var(--muted)">${label}</span></div>`;
-      }).join("");
-    }
+    this.renderLiveSteps("as", s);
+  },
+  renderLiveSteps(prefix, s) {
+    const get = key => document.getElementById(prefix + "-" + key);
+    if (!get("steps") || !s.steps) return;
+    const matched = s.steps.filter(row => row.status === "done").length;
+    get("score").textContent = "匹配 " + matched + "/" + s.steps.length + " · " + (s.score ?? 0) + "%";
+    get("score").className = "tag " + (matched ? "tag-green" : "tag-gray");
+    get("note").textContent = s.evidence_note || "请从起始姿势开始，进入目标动作并保持。";
+    get("steps").innerHTML = s.steps.map(row => {
+      const state = row.status;
+      const label = ({done: "轨迹匹配", review: "待复核", order_error: "顺序待核对"})[state] || "待执行";
+      const css = state === "done" ? "done" : state === "review" ? "current" : "";
+      return `<div class="step-item ${css}"><span class="order">${this.esc(row.order)}</span>
+        <span>${this.esc(row.name)}</span><span style="margin-left:auto;font-size:12px;white-space:nowrap">${label}</span></div>`;
+    }).join("");
   },
   async renderAssessmentReport(rid) {
+    CareReview.dispose();
     const c = document.getElementById("content");
     const backView = window._reportFrom === "mytasks" ? "mytasks" : "assessment";
     const backLabel = backView === "mytasks" ? "返回我的任务" : "返回";
@@ -1138,7 +1158,9 @@ const App = {
     try { r = await this.api("/api/assessment/records/" + rid); }
     catch (e) { alert(e.message); return; }
     const segRows = (r.segments || []).map(s => {
-      const tagMap = { matched: '<span class="tag tag-green">完成</span>',
+      const tagMap = { matched: '<span class="tag tag-green">轨迹匹配</span>',
+        review: '<span class="tag tag-amber">待复核</span>',
+        unobserved: '<span class="tag tag-gray">证据不足</span>',
         order_error: '<span class="tag tag-amber">顺序错误</span>',
         missed: '<span class="tag tag-red">遗漏</span>' };
       const scoreHtml = s.comparable
@@ -1539,7 +1561,7 @@ Object.assign(App, {
             return `<tr><td><b>${this.esc(s.user_name)}</b></td>
               <td>${this.esc(s.class_name || "-")}<br><span style="color:var(--muted);font-size:12px">${this.esc(s.task_name || "-")}</span></td>
               <td>${this.esc(s.process_name)}</td>
-              <td>第 ${(s.current_step ?? 0) + 1} 步</td>
+              <td>${s.current_step > 0 ? "待执行第 " + s.current_step + " 步" : "无待执行步骤"}</td>
               <td>${s.step_stay}s</td>
               <td>${s.score ?? "--"}%</td>
               <td><span class="tag ${cls}">${txt}</span></td>
@@ -1712,7 +1734,7 @@ Object.assign(App, {
     } else {
       box.innerHTML = d.sessions.length ? d.sessions.map(s => `
         <div class="tv-row"><b>${this.esc(s.user_name)}</b> · ${this.esc(s.class_name || "自由练习")} ·
-          ${this.esc(s.process_name)} · 第 ${(s.current_step ?? 0) + 1} 步 · 完成度 ${s.score ?? "--"}% ·
+          ${this.esc(s.process_name)} · ${s.current_step > 0 ? "待执行第 " + s.current_step + " 步" : "无待执行步骤"} · 完成度 ${s.score ?? "--"}% ·
           ${s.alert_level === "ok" ? "正常" : s.alert_level === "warn" ? "卡住" : s.alert_level === "critical" ? "严重卡顿" : "离开画面"}</div>`).join("")
         : this.emptyHtml("暂无进行中的练习");
     }

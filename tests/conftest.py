@@ -92,7 +92,8 @@ class SqliteShim:
     def __init__(self):
         self.conn = sqlite3.connect(":memory:", check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
-        self.conn.executescript(_DDL)
+        from backend.repositories.studio import DDL
+        self.conn.executescript(_DDL + "\n" + DDL)
         self._in_tx = False
 
     @staticmethod
@@ -152,7 +153,7 @@ class _ShimTransaction:
 
 
 @pytest.fixture()
-def shim(monkeypatch):
+def shim(monkeypatch, tmp_path):
     """把数据层换成 SQLite 垫片，返回垫片对象。"""
     # Tests use an explicit non-production bootstrap password; production startup
     # must provide its own ADMIN_INITIAL_PASSWORD.
@@ -160,6 +161,7 @@ def shim(monkeypatch):
     monkeypatch.setenv("SEED_DEMO_USERS", "true")
     from backend import database
 
+    monkeypatch.setattr("backend.repositories.studio.KEY_FILE", tmp_path / "studio.key")
     s = SqliteShim()
     monkeypatch.setattr(database, "init_db", lambda: None)  # 表已由垫片建好
     monkeypatch.setattr(database, "query", s.query)

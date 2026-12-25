@@ -1,4 +1,5 @@
-' Eldercare Platform silent launcher (no window), for Task Scheduler auto-start
-Set WshShell = CreateObject("WScript.Shell")
-WshShell.CurrentDirectory = "E:\eldercare-platform"
-WshShell.Run """D:\daima\Anaconda3\python.exe"" ""E:\eldercare-platform\run.py""", 0, False
+' Use the same interpreter selection and working directory as the visible launcher.
+Set files = CreateObject("Scripting.FileSystemObject")
+Set shell = CreateObject("WScript.Shell")
+shell.CurrentDirectory = files.GetParentFolderName(WScript.ScriptFullName)
+shell.Run "cmd /c start_server.bat", 0, False

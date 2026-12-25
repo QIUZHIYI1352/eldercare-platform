@@ -1,0 +1,11 @@
+{
+  "version": "training-2",
+  "status": "教学试用，未经专家定稿",
+  "rules": {
+    "lift": {"minimum_seconds": 1.0, "checks": ["trajectory", "sequence"], "manual": "核对支撑位置、协助过程和最终体位，排除自主坐起与床体升高"},
+    "roll": {"minimum_seconds": 1.0, "checks": ["trajectory", "sequence"], "manual": "核对起止体位、协作和实际支撑，排除整理床品"},
+    "mouth": {"minimum_seconds": 0.28, "checks": ["pair", "hand", "utensil", "sequence"], "manual": "核对餐具及手持物，区分喂食、递饮与擦拭"},
+    "hands": {"minimum_seconds": 0.45, "checks": ["hand", "container"], "manual": "核对容器是否实际交接"},
+    "wash": {"minimum_seconds": 0.49, "checks": ["hand"], "manual": "核对清洁过程和手法"}
+  }
+}

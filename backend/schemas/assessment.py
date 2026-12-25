@@ -15,6 +15,7 @@ class AssessmentSessionStart(RequestModel):
     device_id: str = "0"
     # Only the legacy local-camera default is accepted; network URLs must be registered.
     source: str = "0"
+    uniform: str = Field(default="dark", pattern="^(dark|light)$")
     process_id: str = ""
     task_id: str = ""
 

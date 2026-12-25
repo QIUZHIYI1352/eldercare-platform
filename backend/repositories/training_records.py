@@ -55,13 +55,16 @@ def create(trid, *, user_id, process_id, score, completed_steps, missed_steps,
     return trid
 
 
-def list_recent(user_id=None, limit=DEFAULT_LIST_LIMIT):
+def list_recent(user_id=None, limit=DEFAULT_LIST_LIMIT, *, viewer=None):
     """最近若干条，带 process_name / user_name。JSON 列已解码。
 
     `user_id=None` 表示教师侧看全部；否则只返回该用户的。
     """
     where, params = ("", ())
-    if user_id is not None:
+    if viewer is not None:
+        from backend.repositories.scope import visible
+        where, params = visible(viewer, "t")
+    elif user_id is not None:
         where, params = ("WHERE t.user_id = ?", (user_id,))
     rows = db.query(
         f"SELECT t.{', t.'.join(COLUMNS)}, p.name AS process_name, "

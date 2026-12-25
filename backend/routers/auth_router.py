@@ -19,7 +19,7 @@ def _client_ip(request: Request) -> str:
     return (request.client.host if request.client else "") or "unknown"
 
 
-def current_user(authorization: str = Header(default="")):
+def current_user(request: Request, authorization: str = Header(default="")):
     token = ""
     if authorization.startswith("Bearer "):
         token = authorization[7:]
@@ -28,6 +28,8 @@ def current_user(authorization: str = Header(default="")):
     user = auth.get_user_by_token(token)
     if not user:
         raise HTTPException(status_code=401, detail="会话无效或已过期")
+    route = getattr(request.scope.get("route"), "path", "")
+    auth.audit(user, "access", f"{request.method} {route}")
     return user
 
 

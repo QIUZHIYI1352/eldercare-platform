@@ -83,7 +83,11 @@ def setup(level=None, fmt=None, stream=None):
         fmt = os.environ.get("LOG_FORMAT") or DEFAULT_FORMAT
 
     handler = logging.StreamHandler(stream if stream is not None else _DynamicStream())
-    handler.setFormatter(logging.Formatter(fmt))
+    try:
+        formatter = logging.Formatter(fmt)
+    except ValueError:
+        formatter = logging.Formatter(DEFAULT_FORMAT)
+    handler.setFormatter(formatter)
     logger.addHandler(handler)
     logger.setLevel(level)
     _handler = handler
